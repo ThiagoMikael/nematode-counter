@@ -1,0 +1,10 @@
+.env
+venv/
+.venv/
+__pycache__/
+projeto-prototipo-*/
+runs/
+resultados/
+*.pt
+*.jpg
+*.png
