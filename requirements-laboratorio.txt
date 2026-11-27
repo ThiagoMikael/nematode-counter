@@ -1,0 +1,3 @@
+# Computador do laboratório: só a interface, a IA roda no servidor.
+requests
+PySide6>=6.6

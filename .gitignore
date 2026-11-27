@@ -8,3 +8,12 @@ resultados/
 *.pt
 *.jpg
 *.png
+# sistema Feksa (dados locais)
+sistema/midias_para_enviar/
+sistema/midias_enviadas/
+sistema/midias_com_erro/
+sistema/resultados_recebidos/
+sistema/armazenamento_feksa/
+*.mp4
+*.avi
+*.mov

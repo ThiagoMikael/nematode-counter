@@ -2,7 +2,7 @@
 
 Aplicação Python para enviar fotos e vídeos do computador do laboratório a um servidor Feksa. O servidor recebe a mídia, executa a análise e devolve o resultado em JSON. O cliente guarda uma cópia local do resultado e registra o histórico em CSV.
 
-> **Status da integração com a IA:** o servidor e o fluxo de envio estão preparados, mas as funções de inferência em [`servidor_feksa.py`](./servidor_feksa.py) ainda contêm respostas de exemplo. Quando o acesso ao servidor/modelo estiver disponível, será necessário conectar o modelo real às funções `carregar_modelo`, `executar_ia_foto` e `executar_ia_video`. O cliente só arquiva uma mídia como analisada quando `resultado_ia.analise_concluida` vier como `true`.
+> **Status da integração com a IA:** conectada. `servidor_feksa.py` carrega o YOLOv11 do `nematode-counter` (`src/contagem.py` + `best.pt`), conta fotos e rastreia nematoides em vídeo (ByteTrack). A resposta traz `contagem_por_classe` e o nome da `imagem_marcada`, que o cliente baixa por `/imagem/<nome>`. Fotos enviadas com o mesmo `lote` (campo opcional do `/analisar`) podem ser costuradas pelo `POST /quadrante/<lote>`, que devolve o quadrante completo e a contagem sem repetir nematoides das bordas sobrepostas. O laboratório usa a janela `interface_laboratorio.py`, que escolhe a pasta, envia e mostra os relatórios (ou o `cliente_laboratorio.py` no terminal, que monitora `midias_para_enviar`). Instalação resumida no [README principal](../README.md).
 
 ## Conteúdo
 
@@ -25,7 +25,20 @@ Aplicação Python para enviar fotos e vídeos do computador do laboratório a u
 6. O cliente grava o JSON e uma linha no histórico CSV.
 7. Se o servidor confirmar a conclusão real da análise e o registro local for concluído, o cliente move a mídia para `midias_enviadas`. Falhas inesperadas ou análises não confirmadas vão para `midias_com_erro`.
 
-Falhas de rede ou respostas HTTP de erro deixam a mídia na pasta de entrada para que o cliente tente enviá-la novamente na próxima verificação. Uma resposta sem confirmação de análise concluída é preservada em `midias_com_erro` e não é apagada.
+O que acontece com cada tipo de falha:
+
+| Situação | O que o cliente faz |
+|---|---|
+| Servidor fora do ar, reiniciando ou ocupado (sem conexão, timeout, 502, 503, 504, 507) | A mídia fica na fila. A espera entre tentativas dobra a cada falha (4 s, 8 s, ... até 60 s). |
+| Chave de acesso errada (401/403) | A mídia fica na fila e o log pede para conferir `FEKSA_API_KEY`. |
+| A IA falhou nesta mídia (500, por exemplo foto corrompida) | Tenta de novo até 3 vezes (`TENTATIVAS_MAXIMAS`) e depois move para `midias_com_erro`. |
+| Mídia recusada (400, 413 grande demais, 415, 422) | Vai direto para `midias_com_erro`. |
+| Resposta sem confirmação de análise concluída | Vai para `midias_com_erro`; nada é apagado. |
+| Planilha do histórico aberta no Excel | A mídia segue normalmente; a linha espera em `historico_pendente.jsonl` e entra na planilha na próxima gravação. Nada é reenviado. |
+
+O servidor nunca analisa o mesmo arquivo duas vezes: ele identifica cada mídia pelo conteúdo (SHA-256). Se ela chegar de novo (reenvio depois de um timeout, por exemplo), a resposta já calculada é devolvida; se a primeira análise ainda estiver rodando, o reenvio espera por ela.
+
+Nenhum erro isolado derruba o monitoramento: ele é registrado e o cliente continua. O registro fica em `resultados_recebidos/cliente.log`.
 
 ### Retenção e espaço em disco
 
@@ -88,7 +101,7 @@ Os comandos abaixo usam PowerShell no Windows. Execute-os no computador correspo
 Instale as dependências do servidor:
 
 ```powershell
-python -m pip install fastapi uvicorn python-multipart opencv-python
+python -m pip install -r ..\requirements.txt   # depois de instalar o torch (veja o README principal)
 ```
 
 Configure a chave de API no terminal do servidor:
@@ -110,7 +123,7 @@ O servidor precisa permanecer em execução enquanto o cliente estiver enviando 
 Instale a dependência do cliente:
 
 ```powershell
-python -m pip install requests
+python -m pip install -r ..\requirements-laboratorio.txt
 ```
 
 Configure o endereço de rede do servidor. Substitua `192.168.1.50` pelo IP ou nome de rede correto:
@@ -128,7 +141,7 @@ $env:FEKSA_API_KEY = "substitua-por-uma-chave-segura"
 Inicie o cliente:
 
 ```powershell
-python cliente_laboratorio.py
+python interface_laboratorio.py   # janela (ou: python cliente_laboratorio.py, no terminal)
 ```
 
 Deixe o programa aberto. Ele verifica as pastas de entrada a cada dois segundos. Os valores configurados com `$env:` valem para aquele terminal; se abrir outro terminal, configure-os novamente.
@@ -165,7 +178,8 @@ Arquivos com outras extensões não são processados pelo cliente.
 No computador do laboratório:
 
 - `resultados_recebidos/<nome>_resultado.json`: resposta completa recebida do servidor.
-- `resultados_recebidos/historico_analises.csv`: histórico consolidado, separado por ponto e vírgula.
+- `resultados_recebidos/historico_analises.csv`: histórico consolidado, separado por ponto e vírgula. A coluna `situacao` diz se a análise foi confirmada (`analisada`) ou não (`nao_confirmada`). Um histórico no formato antigo (sem essa coluna) é guardado como `historico_analises_ate_<data>.csv` e um novo é iniciado.
+- `resultados_recebidos/cliente.log`: registro de tudo o que o cliente fez (envios, erros, limpezas).
 - `midias_enviadas/fotos` e `midias_enviadas/videos`: arquivos cujo envio, confirmação de análise (`analise_concluida: true`) e registro local foram concluídos.
 - `midias_com_erro/fotos` e `midias_com_erro/videos`: arquivos que encontraram uma falha inesperada durante o processamento local ou cuja análise não foi confirmada pelo servidor (`analise_concluida` diferente de `true`).
 
@@ -188,11 +202,11 @@ Os arquivos enviados ao servidor são mantidos no armazenamento do servidor; o c
 
 ### O servidor informa chave inválida
 
-Configure o mesmo valor em `FEKSA_API_KEY` nos dois computadores. Se a chave não estiver definida no servidor, a autenticação ficará desativada.
+Configure o mesmo valor em `FEKSA_API_KEY` nos dois computadores. O servidor não sobe sem chave; só para testes locais é possível desligá-la com `FEKSA_SEM_CHAVE=1`.
 
-### O resultado não contém uma classificação real
+### O servidor está online, mas sem IA
 
-Confira a integração do modelo em `servidor_feksa.py`. As funções de inferência ainda retornam valores de exemplo até que o modelo real seja conectado.
+Abra `http://IP_DO_SERVIDOR:8000/saude` e leia `erro_modelo`. Normalmente é o `best.pt` fora de `runs/detect/treino_nematoides/weights/` (ou do caminho em `FEKSA_MODELO`). Enquanto o modelo não carrega, `/analisar` responde 503 e as mídias ficam na fila do laboratório.
 
 ### A mídia continua na pasta de entrada
 

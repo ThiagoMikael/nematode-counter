@@ -2,11 +2,30 @@
 
 from datetime import datetime, timedelta
 import json
+import logging
 import os
 from pathlib import Path
 import shutil
+import stat
 import sys
+import threading
+import uuid
 from typing import Callable
+
+log = logging.getLogger("feksa.armazenamento")
+
+# Uma trava para o registro de retenção: a janela (limpeza/espaço) e o envio em segundo plano
+# gravam no mesmo arquivo. Sem ela, um podia sobrescrever o que o outro acabou de registrar.
+_TRAVA_REGISTRO = threading.RLock()
+
+
+def apagar_arquivo(caminho: Path):
+    """Apaga mesmo se o arquivo for somente-leitura (no Windows, unlink falha nesses arquivos)."""
+    try:
+        caminho.unlink()
+    except PermissionError:
+        os.chmod(caminho, stat.S_IWRITE | stat.S_IREAD)
+        caminho.unlink()
 
 
 def solicitar_confirmacao_interativa(
@@ -65,23 +84,36 @@ def solicitar_confirmacao_interativa(
 
 
 def _carregar_registro(caminho_registro: Path) -> dict[str, str]:
+    """
+    Lê o registro de retenção. Se o arquivo estiver corrompido (editado à mão, disco cheio),
+    ele é guardado com outro nome e o registro recomeça vazio: antes, um registro inválido
+    travava todo envio, porque cada mídia analisada ia parar em midias_com_erro.
+    As mídias que estavam no registro antigo apenas deixam de ser limpas automaticamente.
+    """
     if not caminho_registro.exists():
         return {}
 
-    dados = json.loads(caminho_registro.read_text(encoding="utf-8"))
-    if not isinstance(dados, dict):
-        raise ValueError(f"Registro de retenção inválido: {caminho_registro}")
-
-    for caminho, processado_em in dados.items():
-        if not isinstance(caminho, str) or not isinstance(processado_em, str):
-            raise ValueError(f"Registro de retenção inválido: {caminho_registro}")
-        datetime.fromisoformat(processado_em)
+    try:
+        dados = json.loads(caminho_registro.read_text(encoding="utf-8"))
+        if not isinstance(dados, dict):
+            raise ValueError("o conteúdo não é um objeto JSON")
+        for caminho, processado_em in dados.items():
+            if not isinstance(caminho, str) or not isinstance(processado_em, str):
+                raise ValueError(f"entrada inválida: {caminho!r}")
+            datetime.fromisoformat(processado_em)
+    except ValueError as erro:  # inclui json.JSONDecodeError
+        copia = caminho_registro.with_name(
+            f"{caminho_registro.stem}_corrompido_{datetime.now():%Y%m%d_%H%M%S}{caminho_registro.suffix}"
+        )
+        caminho_registro.replace(copia)
+        log.error("Registro de retenção inválido (%s); guardado em %s e recomeçado vazio.", erro, copia.name)
+        return {}
 
     return dados
 
 
 def _salvar_registro(caminho_registro: Path, dados: dict[str, str]):
-    temporario = caminho_registro.with_name(caminho_registro.name + ".tmp")
+    temporario = caminho_registro.with_name(f"{caminho_registro.name}.{uuid.uuid4().hex[:8]}.tmp")
     temporario.write_text(
         json.dumps(dados, ensure_ascii=False, indent=2),
         encoding="utf-8",
@@ -119,9 +151,10 @@ def registrar_midia_processada(
     except ValueError as erro:
         raise ValueError("A mídia processada precisa estar em midias_enviadas.") from erro
 
-    dados = _carregar_registro(caminho_registro)
-    dados[relativo] = (processado_em or datetime.now().astimezone()).astimezone().isoformat()
-    _salvar_registro(caminho_registro, dados)
+    with _TRAVA_REGISTRO:
+        dados = _carregar_registro(caminho_registro)
+        dados[relativo] = (processado_em or datetime.now().astimezone()).astimezone().isoformat()
+        _salvar_registro(caminho_registro, dados)
 
 
 def limpar_midias_do_dia_anterior(
@@ -130,28 +163,34 @@ def limpar_midias_do_dia_anterior(
     agora: datetime | None = None,
 ) -> int:
     """Remove mídias enviadas com sucesso em dias anteriores ao dia atual."""
-    dados = _carregar_registro(caminho_registro)
-    quantidade_inicial = len(dados)
-    data_atual = (agora or datetime.now().astimezone()).astimezone().date()
-    removidas = 0
+    with _TRAVA_REGISTRO:
+        dados = _carregar_registro(caminho_registro)
+        quantidade_inicial = len(dados)
+        data_atual = (agora or datetime.now().astimezone()).astimezone().date()
+        removidas = 0
 
-    for relativo, processado_em in list(dados.items()):
-        data_processamento = datetime.fromisoformat(processado_em).astimezone().date()
-        if data_processamento >= data_atual:
-            continue
+        for relativo, processado_em in list(dados.items()):
+            data_processamento = datetime.fromisoformat(processado_em).astimezone().date()
+            if data_processamento >= data_atual:
+                continue
 
-        midia = _resolver_midia_enviada(pasta_enviadas, relativo)
-        if midia.exists():
-            if not midia.is_file():
-                raise ValueError(f"O caminho registrado não é um arquivo: {midia}")
-            midia.unlink()
-            removidas += 1
-        del dados[relativo]
+            # um arquivo travado (aberto em outro programa) não pode impedir a limpeza dos demais
+            try:
+                midia = _resolver_midia_enviada(pasta_enviadas, relativo)
+                if midia.exists():
+                    if not midia.is_file():
+                        raise ValueError(f"O caminho registrado não é um arquivo: {midia}")
+                    apagar_arquivo(midia)
+                    removidas += 1
+            except (OSError, ValueError) as erro:
+                log.warning("Não foi possível remover '%s' agora; nova tentativa depois: %s", relativo, erro)
+                continue
+            del dados[relativo]
 
-    if removidas or len(dados) != quantidade_inicial:
-        _salvar_registro(caminho_registro, dados)
+        if removidas or len(dados) != quantidade_inicial:
+            _salvar_registro(caminho_registro, dados)
 
-    return removidas
+        return removidas
 
 
 def verificar_espaco_e_solicitar_remocao(
@@ -207,11 +246,20 @@ def verificar_espaco_e_solicitar_remocao(
         return 0
 
     removidas = 0
-    for _, midia, relativo in selecao:
-        if midia.exists():
-            midia.unlink()
-            removidas += 1
-        del dados[relativo]
+    with _TRAVA_REGISTRO:
+        # relê o registro: enquanto a pergunta estava na tela, outras mídias podem ter sido registradas
+        dados = _carregar_registro(caminho_registro)
+        for _, midia, relativo in selecao:
+            if relativo not in dados:
+                continue
+            try:
+                if midia.exists():
+                    apagar_arquivo(midia)
+                    removidas += 1
+            except OSError as erro:
+                log.warning("Não foi possível remover '%s': %s", relativo, erro)
+                continue
+            del dados[relativo]
         _salvar_registro(caminho_registro, dados)
 
     print(f"[INFO] {removidas} mídia(s) analisada(s) removida(s) do computador.")
@@ -229,20 +277,27 @@ def limpar_armazenamento_servidor(
     removidos = 0
 
     for pasta in pastas_midias:
+        if not pasta.exists():
+            continue
         for midia in pasta.iterdir():
-            if not midia.is_file() or midia.stat().st_mtime > limite_timestamp:
-                continue
-
-            resultado = pasta_resultados / f"{midia.stem}.json"
-            midia.unlink()
-            removidos += 1
-            if resultado.exists():
-                resultado.unlink()
+            try:
+                if not midia.is_file() or midia.stat().st_mtime > limite_timestamp:
+                    continue
+                resultado = pasta_resultados / f"{midia.stem}.json"
+                apagar_arquivo(midia)
                 removidos += 1
+                if resultado.exists():
+                    apagar_arquivo(resultado)
+                    removidos += 1
+            except OSError as erro:  # arquivo em uso: fica para a próxima limpeza
+                log.warning("Não foi possível remover '%s': %s", midia.name, erro)
 
     for resultado in pasta_resultados.glob("*.json"):
-        if resultado.is_file() and resultado.stat().st_mtime <= limite_timestamp:
-            resultado.unlink()
-            removidos += 1
+        try:
+            if resultado.is_file() and resultado.stat().st_mtime <= limite_timestamp:
+                apagar_arquivo(resultado)
+                removidos += 1
+        except OSError as erro:
+            log.warning("Não foi possível remover '%s': %s", resultado.name, erro)
 
     return removidos
