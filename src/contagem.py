@@ -1,4 +1,3 @@
-"""Logica de contagem compartilhada entre o terminal (predict.py) e o servidor Feksa."""
 import csv
 from collections import Counter
 from dataclasses import dataclass, field
@@ -41,7 +40,6 @@ def carregar_modelo(pesos):
 
 
 def _resumo(modelo, ids_classe: list, confiancas: list) -> dict:
-    """Campos comuns da resposta: total, contagem por classe, classe mais frequente e confianca media."""
     nomes = modelo.names
     por_classe = {nomes[i]: ids_classe.count(i) for i in sorted(nomes)}
     if ids_classe:
@@ -58,8 +56,6 @@ def _resumo(modelo, ids_classe: list, confiancas: list) -> dict:
 
 
 def analisar_imagem(modelo, caminho, conf: float = 0.35, device=None, salvar_marcada=None, com_caixas=False) -> dict:
-    """Conta as deteccoes de uma foto. Se `salvar_marcada` vier, grava a foto com as caixas.
-    Com `com_caixas`, inclui a lista de deteccoes (classe, confianca, caixa xyxy em pixels)."""
     import cv2
 
     imagem = cv2.imread(str(caminho))
@@ -90,13 +86,6 @@ def analisar_video(
     vid_stride: int = 1,
     min_quadros_por_id: int = 3,
 ) -> dict:
-    """Conta nematoides num video rastreando cada um (ByteTrack), para nao contar o mesmo duas vezes.
-
-    Cada ID rastreado vale 1 e recebe a classe que teve na maioria dos quadros.
-    IDs vistos em menos de `min_quadros_por_id` quadros sao descartados (ruido de um quadro so).
-    Tambem informa o maximo visto num unico quadro, como referencia.
-    `salvar_quadro` grava o quadro com mais deteccoes, marcado.
-    """
     import cv2
 
     captura = cv2.VideoCapture(str(caminho))
@@ -126,7 +115,6 @@ def analisar_video(
             classes_por_id.setdefault(tid, Counter())[c] += 1
             confs_por_id.setdefault(tid, []).append(cf)
 
-    # vídeo truncado ou corrompido não pode virar contagem definitiva (o laboratório apagaria o original)
     if quadros == 0:
         raise RuntimeError("Nenhum quadro do vídeo pôde ser lido (arquivo corrompido ou formato não suportado).")
     esperado = -(-total_quadros // max(1, vid_stride)) if total_quadros > 0 else 0
@@ -158,7 +146,6 @@ def analisar_video(
 
 
 def salvar_csv(caminho_csv: Path, resultados: list, nomes_classes: dict) -> Path:
-    """Planilha com ';' para abrir direto no Excel em PT-BR."""
     ids = sorted(nomes_classes)
     caminho_csv.parent.mkdir(parents=True, exist_ok=True)
     with open(caminho_csv, mode="w", newline="", encoding="utf-8-sig") as f:
@@ -177,10 +164,6 @@ def analisar_pasta(
     ao_processar: Optional[Callable[[int, int, ResultadoImagem], None]] = None,
     cancelado: Optional[Callable[[], bool]] = None,
 ):
-    """Roda o modelo em todas as imagens da pasta, salva as fotos marcadas e o CSV (uso local, sem servidor).
-
-    Retorna (lista de ResultadoImagem, pasta de saida, caminho do CSV).
-    """
     pasta_fotos = Path(pasta_fotos)
     imagens = listar_imagens(pasta_fotos)
     if not imagens:

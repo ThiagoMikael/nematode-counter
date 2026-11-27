@@ -1,5 +1,3 @@
-"""Testes automatizados do sistema de envio, análise e retenção de mídias."""
-
 import asyncio
 from datetime import datetime, timedelta
 import io
@@ -54,7 +52,6 @@ class TestGerenciadorArmazenamento(unittest.TestCase):
             ts_antigo = (agora - timedelta(hours=50)).timestamp()
             ts_recente = (agora - timedelta(hours=10)).timestamp()
 
-            # Cria 300 mídias antigas (+300 JSONs) e 100 mídias recentes (+100 JSONs)
             for i in range(300):
                 pasta = pasta_fotos if i % 2 == 0 else pasta_videos
                 ext = ".jpg" if i % 2 == 0 else ".mp4"
@@ -139,7 +136,6 @@ class TestClienteEServidor(unittest.TestCase):
                 patch.object(cliente_laboratorio, "ARQUIVO_CSV_LOG", csv_log),
                 patch.object(cliente_laboratorio, "ARQUIVO_CONTROLE_RETENCAO", retencao),
             ):
-                # 1) Resposta de exemplo (analise_concluida = False) -> grava JSON/CSV e move para midias_com_erro
                 foto1 = entrada_fotos / "amostra.jpg"
                 foto1.write_bytes(b"conteudo_foto_1")
                 resp_falsa = MagicMock()
@@ -163,7 +159,6 @@ class TestClienteEServidor(unittest.TestCase):
                 self.assertTrue((resultados / "amostra_resultado.json").exists())
                 self.assertTrue(csv_log.exists())
 
-                # 2) Resposta confirmada (analise_concluida = True) com mesmo nome -> não sobrescreve JSON
                 foto2 = entrada_fotos / "amostra.jpg"
                 foto2.write_bytes(b"conteudo_foto_2")
                 resp_ok = MagicMock()
@@ -241,7 +236,7 @@ class TestClienteEServidor(unittest.TestCase):
                         self.assertEqual(len(list(fotos.iterdir())), 1)
                         self.assertEqual(len(list(resultados.iterdir())), 1)
                         self.assertTrue(corpo["resultado_ia"]["analise_concluida"])
-                        self.assertIsNone(ia_foto.call_args.args[1])  # sem conf -> padrão do servidor
+                        self.assertIsNone(ia_foto.call_args.args[1])
 
         asyncio.run(executar())
 
@@ -332,7 +327,6 @@ class TestClienteEServidor(unittest.TestCase):
 
 
 class AmbienteCliente:
-    """Pastas temporárias do cliente, todas apontadas por patch."""
 
     def __init__(self, tmp):
         b = Path(tmp)
@@ -391,7 +385,6 @@ def resposta_ok(nome="a.jpg", contagem=3):
 
 
 class TestCorrecoesCliente(unittest.TestCase):
-    """Cada teste reproduz um bug do código original e confirma a correção."""
 
     def test_planilha_aberta_no_excel_nao_causa_reenvio(self):
         with tempfile.TemporaryDirectory() as tmp, AmbienteCliente(tmp) as amb:
@@ -404,18 +397,17 @@ class TestCorrecoesCliente(unittest.TestCase):
                 status, _, _ = cliente_laboratorio.enviar_midia_detalhado(foto)
             self.assertEqual(status, cliente_laboratorio.OK)
             self.assertEqual(post.call_count, 1)
-            self.assertFalse(foto.exists())  # saiu da fila: não será reenviada
+            self.assertFalse(foto.exists())
             self.assertTrue((amb.enviadas / "fotos" / "a.jpg").exists())
             pendentes = amb.resultados / "historico_pendente.jsonl"
             self.assertEqual(len(pendentes.read_text(encoding="utf-8").splitlines()), 1)
 
-            # planilha fechada: a próxima gravação leva a linha pendente junto
             foto2 = amb.foto("b.jpg")
             with patch("cliente_laboratorio.requests.post", return_value=resposta_ok("b.jpg")), \
                  patch.object(cliente_laboratorio, "_escrever_no_csv", side_effect=original):
                 cliente_laboratorio.enviar_midia_detalhado(foto2)
             linhas = amb.csv.read_text(encoding="utf-8-sig").splitlines()
-            self.assertEqual(len(linhas), 3)  # cabeçalho + 2
+            self.assertEqual(len(linhas), 3)
             self.assertFalse(pendentes.exists())
 
     def test_foto_que_o_servidor_nao_consegue_ler_desiste_apos_tentativas(self):
@@ -478,7 +470,7 @@ class TestCorrecoesCliente(unittest.TestCase):
                 patch.object(cliente_laboratorio.time, "sleep", side_effect=dormir),
             ):
                 cliente_laboratorio.monitorar_pasta()
-            self.assertEqual(enviar.call_count, 2)  # sobreviveu ao erro e tentou de novo
+            self.assertEqual(enviar.call_count, 2)
 
     def test_servidor_fora_aumenta_a_espera(self):
         with tempfile.TemporaryDirectory() as tmp, AmbienteCliente(tmp) as amb:
@@ -578,7 +570,7 @@ class TestCorrecoesServidor(unittest.TestCase):
                 analise = {"contagem_detectada": 2, "analise_concluida": True}
 
                 def ia_lenta(*_):
-                    time.sleep(0.3)  # duas requisições chegam enquanto a primeira ainda roda
+                    time.sleep(0.3)
                     return dict(analise)
 
                 patches = self._pastas(base) + [
@@ -594,7 +586,7 @@ class TestCorrecoesServidor(unittest.TestCase):
                         return servidor_feksa.receber_e_analisar_midia(arquivo=upload, x_api_key="chave", lote="L1")
 
                     r1, r2 = await asyncio.gather(envio(), envio())
-                    r3 = await envio()  # reenvio depois (ex.: timeout do cliente)
+                    r3 = await envio()
                     self.assertEqual(servidor_feksa.executar_ia_foto.call_count, 1)
                     corpos = [json.loads(r.body) for r in (r1, r2, r3)]
                     self.assertEqual(len({c["arquivo_servidor"] for c in corpos}), 1)
@@ -644,7 +636,6 @@ class TestCorrecoesServidor(unittest.TestCase):
 
 
 class TestEnvioDaPasta(unittest.TestCase):
-    """Na interface, uma foto ruim não pode parar o envio da pasta inteira."""
 
     def test_foto_com_erro_nao_interrompe_o_lote(self):
         try:
@@ -694,15 +685,13 @@ class TestEnvioDaPasta(unittest.TestCase):
             self.assertEqual(len(rel["itens"]), 1)
             self.assertIn("indisponível", rel["aviso"])
             quad.assert_not_called()
-            self.assertEqual(list(amb.entrada.iterdir()), [])  # nada na fila do monitor
+            self.assertEqual(list(amb.entrada.iterdir()), [])
             fila = amb.raiz_entrada / "interface_temporaria"
-            self.assertEqual(list(fila.iterdir()) if fila.exists() else [], [])  # a cópia não ficou na fila
+            self.assertEqual(list(fila.iterdir()) if fila.exists() else [], [])
 
 
 class TestRevisaoIndependente(unittest.TestCase):
-    """Um teste por achado da revisão independente (numeração do relatório)."""
 
-    # 1 ---------------------------------------------------------------
     def test_01_planilha_regravada_pelo_excel_nao_vira_erro(self):
         with tempfile.TemporaryDirectory() as tmp, AmbienteCliente(tmp) as amb:
             amb.csv.write_bytes("data_hora_local;arquivo\nx;lâmina 1.jpg\n".encode("cp1252"))
@@ -710,7 +699,7 @@ class TestRevisaoIndependente(unittest.TestCase):
             with patch("cliente_laboratorio.requests.post", return_value=resposta_ok()):
                 status, _, _ = cliente_laboratorio.enviar_midia_detalhado(foto)
             self.assertEqual(status, "ok")
-            self.assertTrue(any(amb.resultados.glob("historico_analises_ate_*.csv")))  # antigo preservado
+            self.assertTrue(any(amb.resultados.glob("historico_analises_ate_*.csv")))
             self.assertEqual(len(amb.csv.read_text(encoding="utf-8-sig").splitlines()), 2)
 
     def test_01_qualquer_falha_do_csv_nao_muda_o_resultado(self):
@@ -724,16 +713,13 @@ class TestRevisaoIndependente(unittest.TestCase):
             self.assertEqual(status, "ok")
             self.assertTrue((amb.resultados / "historico_pendente.jsonl").exists())
 
-    # 2 ---------------------------------------------------------------
     def test_02_ovo_dentro_da_caixa_de_um_j2_de_outra_foto_nao_some(self):
-        from quadrante import _sobreposicao_relativa  # noqa: F401  (garante o módulo)
         import quadrante
         fotos = [
             {"classe": "ovo", "confianca": 0.90, "caixa": [610, 300, 630, 320], "foto": 0},
             {"classe": "ovo", "confianca": 0.88, "caixa": [610, 300, 630, 320], "foto": 1},
             {"classe": "J2", "confianca": 0.60, "caixa": [560, 250, 700, 400], "foto": 0},
         ]
-        # mesma lógica de montar_quadrante, sem precisar de imagens
         mantidas = []
         for det in sorted(fotos, key=lambda d: -d["confianca"]):
             for m in mantidas:
@@ -748,7 +734,6 @@ class TestRevisaoIndependente(unittest.TestCase):
                 mantidas.append(det)
         self.assertEqual(sorted(d["classe"] for d in mantidas), ["J2", "ovo"])
 
-    # 3 ---------------------------------------------------------------
     def test_03_video_truncado_nao_vira_contagem_definitiva(self):
         import cv2
         import numpy as np
@@ -763,13 +748,12 @@ class TestRevisaoIndependente(unittest.TestCase):
                 out.write(quadro)
             out.release()
             dados = caminho.read_bytes()
-            caminho.write_bytes(dados[: len(dados) // 4])  # gravação interrompida
-            modelo = YOLO("yolo11n.yaml")  # pesos aleatórios, sem download
+            caminho.write_bytes(dados[: len(dados) // 4])
+            modelo = YOLO("yolo11n.yaml")
             with self.assertRaises(RuntimeError) as ctx:
                 analisar_video(modelo, caminho, 0.35, "cpu")
             self.assertIn("incompleto", str(ctx.exception))
 
-    # 5 ---------------------------------------------------------------
     def test_05_trocar_de_pasta_durante_miniaturas_lentas_nao_derruba(self):
         try:
             os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
@@ -809,10 +793,9 @@ class TestRevisaoIndependente(unittest.TestCase):
                     app.processEvents()
                     time.sleep(0.05)
                 self.assertEqual(j._carregadores_antigos, [])
-                self.assertEqual(j.lista_miniaturas.count(), 1)  # nada da pasta antiga entrou
+                self.assertEqual(j.lista_miniaturas.count(), 1)
                 j.close()
 
-    # 6, 14, 18, 19 ---------------------------------------------------
     def test_06_14_18_lote_quadrante_antes_dos_videos_com_fotos_aceitas_e_nome_original(self):
         try:
             import envio_lote
@@ -822,7 +805,6 @@ class TestRevisaoIndependente(unittest.TestCase):
             pasta = criar_pasta(Path(tmp) / "lamina")
             for nome in ("a.jpg", "b.jpg", "longo.mp4"):
                 (pasta / nome).write_bytes(nome.encode())
-            # sobra de uma janela fechada no meio do envio anterior
             fila = criar_pasta(amb.raiz_entrada / "interface_temporaria")
             (fila / "a.jpg").write_bytes(b"sobra")
             enviados = []
@@ -843,13 +825,12 @@ class TestRevisaoIndependente(unittest.TestCase):
                 envio = envio_lote.EnvioLote(pasta)
                 envio.run()
             rel = json.loads((envio.destino / "relatorio.json").read_text(encoding="utf-8"))
-            self.assertEqual(rel["quadrante"], {"contagem_detectada": 4})      # 6: vídeo não impediu
-            self.assertEqual(quad.call_args.args[2], ["s_a.jpg"])               # 14: só a foto aceita
-            self.assertEqual([n for _, n in enviados], ["a.jpg", "b.jpg", "longo.mp4"])  # 18: nome original
-            self.assertEqual({p for p, _ in enviados}, {"interface_temporaria"})  # 19: fila própria
-            self.assertEqual(list(fila.iterdir()), [])                            # 18: sobra apagada
+            self.assertEqual(rel["quadrante"], {"contagem_detectada": 4})
+            self.assertEqual(quad.call_args.args[2], ["s_a.jpg"])
+            self.assertEqual([n for _, n in enviados], ["a.jpg", "b.jpg", "longo.mp4"])
+            self.assertEqual({p for p, _ in enviados}, {"interface_temporaria"})
+            self.assertEqual(list(fila.iterdir()), [])
 
-    # 7 ---------------------------------------------------------------
     def test_07_registro_feito_durante_a_pergunta_de_espaco_nao_se_perde(self):
         with tempfile.TemporaryDirectory() as tmp:
             base = Path(tmp)
@@ -860,7 +841,7 @@ class TestRevisaoIndependente(unittest.TestCase):
             gerenciador_armazenamento.registrar_midia_processada(velha, enviadas, registro)
 
             def pergunta(_):
-                nova = enviadas / "nova.jpg"  # o envio em segundo plano registra enquanto a pergunta está na tela
+                nova = enviadas / "nova.jpg"
                 nova.write_bytes(b"x")
                 gerenciador_armazenamento.registrar_midia_processada(nova, enviadas, registro)
                 return "s"
@@ -872,7 +853,6 @@ class TestRevisaoIndependente(unittest.TestCase):
             self.assertIn("nova.jpg", dados)
             self.assertNotIn("velha.jpg", dados)
 
-    # 8 ---------------------------------------------------------------
     def test_08_arquivo_somente_leitura_e_apagado(self):
         with tempfile.TemporaryDirectory() as tmp:
             arquivo = Path(tmp) / "ro.jpg"
@@ -881,7 +861,7 @@ class TestRevisaoIndependente(unittest.TestCase):
             unlink_real = Path.unlink
             chamadas = []
 
-            def unlink_windows(self, *a, **k):  # Windows: somente-leitura não apaga até tirar o atributo
+            def unlink_windows(self, *a, **k):
                 chamadas.append(1)
                 if not os.access(self, os.W_OK):
                     raise PermissionError("somente-leitura")
@@ -892,7 +872,6 @@ class TestRevisaoIndependente(unittest.TestCase):
             self.assertFalse(arquivo.exists())
             self.assertEqual(len(chamadas), 2)
 
-    # 9 ---------------------------------------------------------------
     def test_09_costura_por_candidatos_acha_as_mesmas_posicoes(self):
         import cv2
         import numpy as np
@@ -917,7 +896,6 @@ class TestRevisaoIndependente(unittest.TestCase):
                 self.assertAlmostEqual(r["posicoes"][nome][0], x, delta=3)
                 self.assertAlmostEqual(r["posicoes"][nome][1], y, delta=3)
 
-    # 10 --------------------------------------------------------------
     def test_10_nome_com_cerquilha_chega_inteiro_ao_servidor(self):
         import requests
         with tempfile.TemporaryDirectory() as tmp, AmbienteCliente(tmp):
@@ -929,7 +907,6 @@ class TestRevisaoIndependente(unittest.TestCase):
             caminho = requests.Request("GET", get.call_args.args[0]).prepare().path_url
             self.assertEqual(caminho, "/imagem/2026_lamina%20%233.jpg")
 
-    # 11, 12, 15 ------------------------------------------------------
     def test_11_12_15_cache_usa_nome_atual_respeita_modelo_e_renova_prazo(self):
         async def executar():
             with tempfile.TemporaryDirectory() as tmp:
@@ -959,11 +936,11 @@ class TestRevisaoIndependente(unittest.TestCase):
                     antigo = time.time() - 40 * 3600
                     os.utime(foto, (antigo, antigo))
                     segundo = await envio("lamina_B.jpg")
-                    self.assertEqual(segundo["arquivo_original"], "lamina_B.jpg")      # 11
+                    self.assertEqual(segundo["arquivo_original"], "lamina_B.jpg")
                     self.assertTrue(segundo["reaproveitada"])
-                    self.assertGreater(foto.stat().st_mtime, time.time() - 60)           # 15
+                    self.assertGreater(foto.stat().st_mtime, time.time() - 60)
                     self.assertEqual(ia.call_count, 1)
-                    with patch.object(servidor_feksa, "IDENTIDADE_MODELO", "modeloB"):  # 12: retreinaram
+                    with patch.object(servidor_feksa, "IDENTIDADE_MODELO", "modeloB"):
                         terceiro = await envio("lamina_A.jpg")
                     self.assertNotIn("reaproveitada", terceiro)
                     self.assertEqual(ia.call_count, 2)
@@ -973,7 +950,6 @@ class TestRevisaoIndependente(unittest.TestCase):
 
         asyncio.run(executar())
 
-    # 13 --------------------------------------------------------------
     def test_13_midia_aberta_em_outro_programa_nao_deixa_nada_pela_metade(self):
         with tempfile.TemporaryDirectory() as tmp, AmbienteCliente(tmp) as amb:
             foto = amb.foto()
@@ -985,10 +961,9 @@ class TestRevisaoIndependente(unittest.TestCase):
             self.assertEqual(status, "em_uso")
             self.assertTrue(foto.exists())
             self.assertEqual(list((amb.enviadas / "fotos").iterdir()), [])
-            self.assertEqual(list(amb.resultados.glob("*_resultado.json")), [])  # nada gravado: reenvio limpo
+            self.assertEqual(list(amb.resultados.glob("*_resultado.json")), [])
             self.assertFalse(amb.csv.exists())
 
-    # 14 (servidor) ---------------------------------------------------
     def test_14_quadrante_so_com_as_fotos_indicadas(self):
         with tempfile.TemporaryDirectory() as tmp:
             base = Path(tmp)
@@ -1017,7 +992,6 @@ class TestRevisaoIndependente(unittest.TestCase):
                 servidor_feksa.executar_quadrante("L", ["s2.jpg"])
             self.assertEqual(recebidas["nomes"], ["s2.jpg"])
 
-    # 16 --------------------------------------------------------------
     def test_16_sucesso_zera_falhas_anteriores(self):
         with tempfile.TemporaryDirectory() as tmp, AmbienteCliente(tmp) as amb:
             foto = amb.foto()
@@ -1029,8 +1003,132 @@ class TestRevisaoIndependente(unittest.TestCase):
             self.assertEqual(json.loads((amb.resultados / "tentativas_envio.json").read_text()), {})
 
 
+class TestRelatoriosDoLaboratorio(unittest.TestCase):
+
+    def _relatorio(self, base, amostra="Soja T3", contagem=6):
+        import envio_lote
+        pasta = criar_pasta(base / "relatorios" / f"20261127_100000_{amostra.replace(' ', '_')}")
+        rel = {
+            "lote": pasta.name, "pasta_origem": str(base / "lamina"), "amostra": amostra,
+            "observacoes": "coleta 20/11", "criado_em": "2026-11-27T10:00:00", "confianca_minima": 0.35,
+            "itens": [
+                {"arquivo": "a.jpg", "tipo": "foto", "status": "ok", "mensagem": "", "arquivo_servidor": "s_a.jpg",
+                 "contagem_detectada": 4, "contagem_por_classe": {"J2": 3, "ovo": 1}, "resultado_ia": {}, "imagem": None},
+                {"arquivo": "b.jpg", "tipo": "foto", "status": "erro", "mensagem": "corrompida", "arquivo_servidor": None,
+                 "contagem_detectada": None, "contagem_por_classe": {}, "resultado_ia": {}, "imagem": None},
+            ],
+            "quadrante": {"contagem_detectada": contagem, "contagem_por_classe": {"J2": contagem - 1, "ovo": 1},
+                          "fotos_encaixadas": 1, "fotos_total": 1, "repetidas_removidas": 0},
+            "aviso": "",
+        }
+        envio_lote.salvar_relatorio(pasta, rel)
+        return pasta
+
+    def test_amostra_e_observacoes_vao_para_o_relatorio(self):
+        try:
+            import envio_lote
+        except ImportError:
+            self.skipTest("PySide6 não instalado")
+        with tempfile.TemporaryDirectory() as tmp, AmbienteCliente(tmp):
+            pasta = criar_pasta(Path(tmp) / "lamina")
+            (pasta / "a.jpg").write_bytes(b"a")
+            with (
+                patch.object(envio_lote, "PASTA_RELATORIOS", criar_pasta(Path(tmp) / "relatorios")),
+                patch.object(cliente_laboratorio, "enviar_midia_detalhado",
+                             return_value=("ok", resposta_ok().json.return_value, None)),
+                patch.object(cliente_laboratorio, "montar_quadrante", return_value={"contagem_detectada": 3}),
+            ):
+                envio = envio_lote.EnvioLote(pasta, "  Soja talhão 3  ", "solo argiloso")
+                envio.run()
+            rel = json.loads((envio.destino / "relatorio.json").read_text(encoding="utf-8"))
+            self.assertEqual((rel["amostra"], rel["observacoes"]), ("Soja talhão 3", "solo argiloso"))
+            self.assertIn("Soja talhão 3", (envio.destino / "relatorio.csv").read_text(encoding="utf-8-sig"))
+            self.assertEqual(envio_lote.EnvioLote(pasta).amostra, "lamina")
+
+    def test_conferencia_do_tecnico_e_salva_e_pode_ser_atualizada(self):
+        try:
+            import envio_lote
+        except ImportError:
+            self.skipTest("PySide6 não instalado")
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            with patch.object(envio_lote, "PASTA_RELATORIOS", base / "relatorios"):
+                pasta = self._relatorio(base)
+                envio_lote.salvar_conferencia(pasta, 7, "contei 7 no microscópio")
+                rel = envio_lote.ler_relatorio(pasta)
+                self.assertEqual(rel["conferencia"]["contagem"], 7)
+                self.assertNotIn("_pasta", json.loads((pasta / "relatorio.json").read_text(encoding="utf-8")))
+                self.assertIn("CONTAGEM CONFERIDA", (pasta / "relatorio.csv").read_text(encoding="utf-8-sig"))
+                envio_lote.salvar_conferencia(pasta, 8)
+                self.assertEqual(envio_lote.ler_relatorio(pasta)["conferencia"]["contagem"], 8)
+
+    def test_planilha_geral_tem_uma_linha_por_amostra_com_diferenca(self):
+        try:
+            import envio_lote
+        except ImportError:
+            self.skipTest("PySide6 não instalado")
+        import csv as _csv
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            with patch.object(envio_lote, "PASTA_RELATORIOS", base / "relatorios"):
+                p1 = self._relatorio(base, "Soja T3", 6)
+                p2 = self._relatorio(base, "Milho T1", 10)
+                envio_lote.salvar_conferencia(p1, 7)
+                rels = [envio_lote.ler_relatorio(p) for p in (p1, p2)]
+                destino = envio_lote.exportar_planilha_geral(rels, base / "geral.csv")
+            with destino.open(encoding="utf-8-sig") as f:
+                linhas = list(_csv.DictReader(f, delimiter=";"))
+            self.assertEqual([l["Amostra"] for l in linhas], ["Soja T3", "Milho T1"])
+            self.assertEqual(linhas[0]["Contagem conferida"], "7")
+            self.assertEqual(linhas[0]["Diferenca (conferida - IA)"], "1")
+            self.assertEqual(linhas[1]["Contagem conferida"], "")
+            self.assertEqual(linhas[0]["IA - J2"], "5")
+            self.assertEqual(linhas[0]["Arquivos com erro"], "1")
+
+    def test_excluir_so_apaga_dentro_da_pasta_de_relatorios(self):
+        try:
+            import envio_lote
+        except ImportError:
+            self.skipTest("PySide6 não instalado")
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            fora = criar_pasta(base / "fotos_do_tecnico")
+            with patch.object(envio_lote, "PASTA_RELATORIOS", base / "relatorios"):
+                pasta = self._relatorio(base)
+                with self.assertRaises(ValueError):
+                    envio_lote.excluir_relatorio(fora)
+                with self.assertRaises(ValueError):
+                    envio_lote.excluir_relatorio(base / "relatorios")
+                envio_lote.excluir_relatorio(pasta)
+            self.assertFalse(pasta.exists())
+            self.assertTrue(fora.exists())
+
+    def test_laudo_pdf_e_gerado_com_os_dados_da_amostra(self):
+        try:
+            os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+            from PySide6.QtWidgets import QApplication
+            from PySide6.QtPdf import QPdfDocument
+            import envio_lote
+            from laudo import gerar_laudo_pdf
+        except ImportError:
+            self.skipTest("PySide6 não instalado")
+        QApplication.instance() or QApplication([])
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            with patch.object(envio_lote, "PASTA_RELATORIOS", base / "relatorios"):
+                pasta = self._relatorio(base)
+                envio_lote.salvar_conferencia(pasta, 7, "ok")
+                rel = {k: v for k, v in envio_lote.ler_relatorio(pasta).items() if not k.startswith("_")}
+            destino = gerar_laudo_pdf(rel, pasta, base / "laudo.pdf")
+            doc = QPdfDocument()
+            doc.load(str(destino))
+            self.assertGreaterEqual(doc.pageCount(), 1)
+            texto = doc.getAllText(0).text()
+            for esperado in ("Soja T3", "Conferência do técnico", "diferença de +1", "b.jpg"):
+                self.assertIn(esperado, texto)
+
+
 class TestQuadrante(unittest.TestCase):
-    """Costura de fotos com sobreposição e contagem sem repetir (não precisa do modelo)."""
 
     def test_costura_recupera_posicoes_e_remove_repetidos(self):
         import cv2
@@ -1039,13 +1137,13 @@ class TestQuadrante(unittest.TestCase):
 
         rng = np.random.default_rng(1)
         lamina = np.full((1400, 2000, 3), 200, np.uint8)
-        for _ in range(900):  # textura parecida com detritos de lâmina
+        for _ in range(900):
             centro = (int(rng.integers(0, 2000)), int(rng.integers(0, 1400)))
             cor = tuple(int(c) for c in rng.integers(40, 180, 3))
             cv2.circle(lamina, centro, int(rng.integers(3, 18)), cor, -1)
         lamina = cv2.GaussianBlur(lamina, (3, 3), 0)
 
-        largura, altura, passo_x, passo_y = 800, 700, 600, 500  # 25% e ~29% de sobreposição
+        largura, altura, passo_x, passo_y = 800, 700, 600, 500
         with tempfile.TemporaryDirectory() as tmp:
             fotos, verdade = [], {}
             for linha in range(2):
@@ -1056,8 +1154,6 @@ class TestQuadrante(unittest.TestCase):
                     verdade[nome] = (x, y)
                     fotos.append({"caminho": Path(tmp) / nome, "nome": nome, "deteccoes": []})
 
-            # nematoide em (650..720, 300..330) aparece nas fotos 00 e 01 (borda comum): conta 1
-            # outro em (100..160, 100..140) só na foto 00: conta 1
             fotos[0]["deteccoes"] = [
                 {"classe": "J2", "confianca": 0.9, "caixa": [650, 300, 720, 330]},
                 {"classe": "ovo", "confianca": 0.8, "caixa": [100, 100, 160, 140]},
@@ -1086,7 +1182,7 @@ class TestQuadrante(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             fotos = []
             for i in range(2):
-                img = rng.integers(0, 255, (300, 400, 3), dtype=np.uint8)  # ruído diferente: não encaixa
+                img = rng.integers(0, 255, (300, 400, 3), dtype=np.uint8)
                 caminho = Path(tmp) / f"solta_{i}.jpg"
                 cv2.imwrite(str(caminho), img)
                 fotos.append({"caminho": caminho, "nome": caminho.name, "deteccoes": []})
@@ -1111,7 +1207,6 @@ class TestIAReal(unittest.TestCase):
             self.assertEqual(sum(r["contagem_por_classe"].values()), r["contagem_detectada"])
             self.assertTrue(marcada.exists())
 
-            # vídeo sintético: a mesma foto deslizando 30 quadros -> rastreamento não deve multiplicar
             img = cv2.imread(str(foto))
             h, w = img.shape[:2]
             video = Path(tmp) / "v.mp4"

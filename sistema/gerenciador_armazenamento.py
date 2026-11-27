@@ -1,5 +1,3 @@
-"""Regras de retenção para as mídias do cliente e do servidor."""
-
 from datetime import datetime, timedelta
 import json
 import logging
@@ -14,13 +12,10 @@ from typing import Callable
 
 log = logging.getLogger("feksa.armazenamento")
 
-# Uma trava para o registro de retenção: a janela (limpeza/espaço) e o envio em segundo plano
-# gravam no mesmo arquivo. Sem ela, um podia sobrescrever o que o outro acabou de registrar.
 _TRAVA_REGISTRO = threading.RLock()
 
 
 def apagar_arquivo(caminho: Path):
-    """Apaga mesmo se o arquivo for somente-leitura (no Windows, unlink falha nesses arquivos)."""
     try:
         caminho.unlink()
     except PermissionError:
@@ -32,11 +27,6 @@ def solicitar_confirmacao_interativa(
     mensagem: str,
     timeout_seg: float = 30.0,
 ) -> str:
-    """
-    Lê a confirmação do terminal sem bloquear indefinidamente no Windows.
-    Se FEKSA_AUTO_LIMPAR_ESPACO=1 estiver definida, autoriza automaticamente.
-    Se o tempo esgotar ou não houver terminal interativo, recusa com segurança ('n').
-    """
     auto_limpar = os.getenv("FEKSA_AUTO_LIMPAR_ESPACO", "").strip().lower()
     if auto_limpar in {"1", "true", "s", "sim"}:
         print(f"{mensagem}s (automático via FEKSA_AUTO_LIMPAR_ESPACO)")
@@ -65,7 +55,7 @@ def solicitar_confirmacao_interativa(
                 sys.stdout.write("\n")
                 sys.stdout.flush()
                 return "".join(caracteres)
-            if ch == "\x03":  # Ctrl+C
+            if ch == "\x03":
                 raise KeyboardInterrupt
             if ch == "\b":
                 if caracteres:
@@ -84,12 +74,6 @@ def solicitar_confirmacao_interativa(
 
 
 def _carregar_registro(caminho_registro: Path) -> dict[str, str]:
-    """
-    Lê o registro de retenção. Se o arquivo estiver corrompido (editado à mão, disco cheio),
-    ele é guardado com outro nome e o registro recomeça vazio: antes, um registro inválido
-    travava todo envio, porque cada mídia analisada ia parar em midias_com_erro.
-    As mídias que estavam no registro antigo apenas deixam de ser limpas automaticamente.
-    """
     if not caminho_registro.exists():
         return {}
 
@@ -101,7 +85,7 @@ def _carregar_registro(caminho_registro: Path) -> dict[str, str]:
             if not isinstance(caminho, str) or not isinstance(processado_em, str):
                 raise ValueError(f"entrada inválida: {caminho!r}")
             datetime.fromisoformat(processado_em)
-    except ValueError as erro:  # inclui json.JSONDecodeError
+    except ValueError as erro:
         copia = caminho_registro.with_name(
             f"{caminho_registro.stem}_corrompido_{datetime.now():%Y%m%d_%H%M%S}{caminho_registro.suffix}"
         )
@@ -143,7 +127,6 @@ def registrar_midia_processada(
     caminho_registro: Path,
     processado_em: datetime | None = None,
 ):
-    """Registra a data de sucesso para controlar a retenção local."""
     raiz = pasta_enviadas.resolve()
     caminho = caminho_midia.resolve()
     try:
@@ -162,7 +145,6 @@ def limpar_midias_do_dia_anterior(
     caminho_registro: Path,
     agora: datetime | None = None,
 ) -> int:
-    """Remove mídias enviadas com sucesso em dias anteriores ao dia atual."""
     with _TRAVA_REGISTRO:
         dados = _carregar_registro(caminho_registro)
         quantidade_inicial = len(dados)
@@ -174,7 +156,6 @@ def limpar_midias_do_dia_anterior(
             if data_processamento >= data_atual:
                 continue
 
-            # um arquivo travado (aberto em outro programa) não pode impedir a limpeza dos demais
             try:
                 midia = _resolver_midia_enviada(pasta_enviadas, relativo)
                 if midia.exists():
@@ -199,7 +180,6 @@ def verificar_espaco_e_solicitar_remocao(
     minimo_livre_bytes: int = 100_000_000_000,
     confirmacao: Callable[[str], str] = input,
 ) -> int:
-    """Pede autorização para remover mídias processadas se faltar espaço livre."""
     espaco_livre = shutil.disk_usage(pasta_enviadas).free
     if espaco_livre >= minimo_livre_bytes:
         return 0
@@ -247,7 +227,6 @@ def verificar_espaco_e_solicitar_remocao(
 
     removidas = 0
     with _TRAVA_REGISTRO:
-        # relê o registro: enquanto a pergunta estava na tela, outras mídias podem ter sido registradas
         dados = _carregar_registro(caminho_registro)
         for _, midia, relativo in selecao:
             if relativo not in dados:
@@ -272,7 +251,6 @@ def limpar_armazenamento_servidor(
     retencao: timedelta = timedelta(days=2),
     agora: datetime | None = None,
 ) -> int:
-    """Remove mídias e resultados do servidor que ultrapassaram a retenção."""
     limite_timestamp = (agora or datetime.now().astimezone()).timestamp() - retencao.total_seconds()
     removidos = 0
 
@@ -289,7 +267,7 @@ def limpar_armazenamento_servidor(
                 if resultado.exists():
                     apagar_arquivo(resultado)
                     removidos += 1
-            except OSError as erro:  # arquivo em uso: fica para a próxima limpeza
+            except OSError as erro:
                 log.warning("Não foi possível remover '%s': %s", midia.name, erro)
 
     for resultado in pasta_resultados.glob("*.json"):

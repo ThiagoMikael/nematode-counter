@@ -1,7 +1,3 @@
-"""
-Envio de uma pasta (lote) do laboratório para o servidor do Feksa e relatório do lote.
-Usado pela interface_laboratorio.py; não depende de nenhum widget.
-"""
 import csv
 import json
 import os
@@ -21,14 +17,11 @@ SITUACAO = {"ok": "Analisada", "nao_concluida": "Não confirmada", "erro": "Erro
             "configuracao": "Não enviada", "em_uso": "Erro"}
 
 
-# ----------------------------------------------------------------- registro (print -> tela Registro)
-
 class EmissorLog(QObject):
     texto = Signal(str)
 
 
 class SaidaParaJanela:
-    """Leva os print() do cliente para a aba Registro, sem perder o terminal (se houver)."""
 
     def __init__(self, emissor, original):
         self.emissor, self.original = emissor, original
@@ -50,10 +43,7 @@ class SaidaParaJanela:
                 pass
 
 
-# ----------------------------------------------------------------- envio de um lote (pasta)
-
 def listar_midias(pasta: Path):
-    """Fotos primeiro (formam o quadrante), depois vídeos; cada grupo em ordem de nome."""
     arquivos = [p for p in pasta.iterdir() if p.is_file() and p.suffix.lower() in cl.EXTENSOES_VALIDAS]
     fotos = sorted((p for p in arquivos if p.suffix.lower() in cl.EXTENSOES_FOTO), key=lambda p: p.name.lower())
     videos = sorted((p for p in arquivos if p.suffix.lower() in cl.EXTENSOES_VIDEO), key=lambda p: p.name.lower())
@@ -65,16 +55,17 @@ def novo_lote(pasta: Path) -> str:
     return f"{datetime.now():%Y%m%d_%H%M%S}_{nome}"
 
 
+def mensagem_legivel(mensagem: str | None) -> str:
+    texto = (mensagem or "").strip()
+    texto = re.sub(r"^Erro ao executar a IA em '[^']*' \((?:foto|video)\):\s*", "", texto)
+    return re.sub(r"\b\d{8}_\d{6}_[0-9a-f]{8}_", "", texto)
+
+
 def pasta_fila_interface() -> Path:
-    """
-    Fila só da interface. O monitor do terminal (cliente_laboratorio.py) vigia só
-    midias_para_enviar/fotos e /videos, então os dois nunca disputam o mesmo arquivo.
-    """
     return cl.PASTA_ENTRADA / "interface_temporaria"
 
 
 def limpar_fila_interface():
-    """Apaga cópias que sobraram (janela fechada no meio de um envio). Os originais estão na pasta escolhida."""
     pasta = pasta_fila_interface()
     if not pasta.exists():
         return
@@ -91,9 +82,11 @@ class EnvioLote(QThread):
     item = Signal(object)
     concluido = Signal(str)
 
-    def __init__(self, pasta: Path):
+    def __init__(self, pasta: Path, amostra: str = "", observacoes: str = ""):
         super().__init__()
         self.pasta = pasta
+        self.amostra = amostra.strip() or pasta.name
+        self.observacoes = observacoes.strip()
         self.lote = novo_lote(pasta)
         self.destino = PASTA_RELATORIOS / self.lote
         self._cancelar = False
@@ -107,7 +100,6 @@ class EnvioLote(QThread):
         destino = cl.caminho_sem_sobrescrever(pasta, origem.name)
         temporario = destino.with_name(destino.name + ".copiando")
         shutil.copy2(origem, temporario)
-        # foto de pendrive/CD vem somente-leitura; no Windows a cópia não poderia ser apagada depois
         os.chmod(temporario, stat.S_IREAD | stat.S_IWRITE)
         temporario.replace(destino)
         return destino
@@ -119,8 +111,10 @@ class EnvioLote(QThread):
         relatorio = {
             "lote": self.lote,
             "pasta_origem": str(self.pasta),
+            "amostra": self.amostra,
+            "observacoes": self.observacoes,
             "criado_em": datetime.now().isoformat(timespec="seconds"),
-            "confianca_minima": None,  # definida no servidor (FEKSA_CONF); preenchida com a resposta
+            "confianca_minima": None,
             "itens": [],
             "quadrante": None,
             "aviso": "",
@@ -130,8 +124,6 @@ class EnvioLote(QThread):
             limpar_fila_interface()
             print(f"[LOTE] {self.lote}: {len(fotos)} foto(s) e {len(videos)} vídeo(s) de {self.pasta}")
 
-            # fotos primeiro, quadrante logo depois, vídeos por último: um vídeo que falhe ou
-            # demore não impede o quadrante das fotos que já foram analisadas
             interrompido = self._enviar_varios(fotos, relatorio)
             fotos_ok = [e for e in relatorio["itens"] if e["tipo"] == "foto" and e["status"] == "ok"]
             if fotos_ok and not interrompido:
@@ -145,7 +137,7 @@ class EnvioLote(QThread):
                     print(f"[ERRO] {erro}")
             if not interrompido:
                 self._enviar_varios(videos, relatorio)
-        except Exception as erro:  # nada pode impedir que o relatório do que já foi feito seja salvo
+        except Exception as erro:
             relatorio["aviso"] = f"Erro inesperado no envio: {erro}"
             print(f"[ERRO] {relatorio['aviso']}")
         finally:
@@ -156,7 +148,6 @@ class EnvioLote(QThread):
         self.concluido.emit(str(caminho))
 
     def _enviar_varios(self, midias, relatorio) -> bool:
-        """Envia as mídias em ordem. Devolve True se o envio teve de parar (cancelado ou servidor fora)."""
         for origem in midias:
             if self._cancelar:
                 relatorio["aviso"] = relatorio["aviso"] or "Envio cancelado antes do fim."
@@ -168,15 +159,12 @@ class EnvioLote(QThread):
             except OSError as erro:
                 status, dados, mensagem = cl.ERRO, None, f"Não foi possível copiar: {erro}"
             else:
-                # uma tentativa só: mídia que a IA não consegue ler vira erro no relatório e o lote segue.
-                # vai ao servidor o nome original (a cópia pode ter ganhado _1 na fila)
                 status, dados, mensagem = cl.enviar_midia_detalhado(
                     copia, lote=self.lote, tentativas_maximas=1, nome_envio=origem.name
                 )
             self.feitos += 1
 
             if status in (cl.REDE, cl.CONFIGURACAO):
-                # problema no servidor, não na mídia: não adianta seguir com o resto da pasta
                 self._descartar_copia(copia)
                 if status == cl.CONFIGURACAO:
                     relatorio["aviso"] = "O servidor recusou a chave de acesso. Confira em 'Configurar servidor'."
@@ -199,7 +187,6 @@ class EnvioLote(QThread):
 
     @staticmethod
     def _descartar_copia(copia):
-        """A cópia não fica na fila: o original continua na pasta escolhida para reenviar depois."""
         try:
             if copia and copia.exists():
                 apagar_arquivo(copia)
@@ -211,7 +198,6 @@ class EnvioLote(QThread):
         imagem = None
         local = ia.get("imagem_marcada_local")
         if local and (cl.PASTA_RESULTADOS / local).exists():
-            # cópia dentro do relatório, para ele ficar completo mesmo se mexerem nas outras pastas
             try:
                 pasta = self.destino / "marcadas"
                 pasta.mkdir(exist_ok=True)
@@ -224,7 +210,7 @@ class EnvioLote(QThread):
             "arquivo": origem.name,
             "tipo": "video" if origem.suffix.lower() in cl.EXTENSOES_VIDEO else "foto",
             "status": status,
-            "mensagem": mensagem or "",
+            "mensagem": mensagem_legivel(mensagem),
             "arquivo_servidor": (dados or {}).get("arquivo_servidor"),
             "contagem_detectada": ia.get("contagem_detectada"),
             "contagem_por_classe": ia.get("contagem_por_classe", {}),
@@ -244,6 +230,12 @@ def salvar_relatorio(pasta: Path, relatorio: dict) -> Path:
                 classes.append(c)
     with (pasta / "relatorio.csv").open("w", newline="", encoding="utf-8-sig") as f:
         w = csv.writer(f, delimiter=";")
+        w.writerow(["Amostra", relatorio.get("amostra") or Path(relatorio["pasta_origem"]).name])
+        w.writerow(["Pasta", relatorio["pasta_origem"]])
+        w.writerow(["Data", relatorio["criado_em"].replace("T", " ")])
+        if relatorio.get("observacoes"):
+            w.writerow(["Observacoes", relatorio["observacoes"]])
+        w.writerow([])
         w.writerow(["Arquivo", "Tipo", "Situacao", "Total"] + classes)
         for e in relatorio["itens"]:
             pc = e.get("contagem_por_classe") or {}
@@ -256,4 +248,79 @@ def salvar_relatorio(pasta: Path, relatorio: dict) -> Path:
             w.writerow(["SOMA DAS FOTOS (com repeticoes nas bordas)", "", "", q.get("soma_das_fotos", "")])
             w.writerow(["QUADRANTE COMPLETO (sem repeticoes)", "", "", q.get("contagem_detectada", "")]
                        + [q.get("contagem_por_classe", {}).get(c, 0) for c in classes])
+        conf = relatorio.get("conferencia")
+        if conf:
+            w.writerow(["CONTAGEM CONFERIDA PELO TECNICO", "", conf.get("em", "").replace("T", " "),
+                        conf.get("contagem", "")])
+            if conf.get("observacao"):
+                w.writerow(["Observacao da conferencia", conf["observacao"]])
     return caminho
+
+
+def ler_relatorio(pasta: Path) -> dict:
+    rel = json.loads((pasta / "relatorio.json").read_text(encoding="utf-8"))
+    rel["_pasta"] = pasta
+    return rel
+
+
+def _sem_internos(relatorio: dict) -> dict:
+    return {k: v for k, v in relatorio.items() if not k.startswith("_")}
+
+
+def salvar_conferencia(pasta: Path, contagem: int | None, observacao: str = "") -> dict:
+    rel = _sem_internos(ler_relatorio(pasta))
+    if contagem is None:
+        rel.pop("conferencia", None)
+    else:
+        rel["conferencia"] = {
+            "contagem": int(contagem),
+            "observacao": observacao.strip(),
+            "em": datetime.now().isoformat(timespec="seconds"),
+        }
+    salvar_relatorio(pasta, rel)
+    return rel
+
+
+def excluir_relatorio(pasta: Path):
+    raiz = PASTA_RELATORIOS.resolve()
+    alvo = Path(pasta).resolve()
+    if alvo == raiz or raiz not in alvo.parents:
+        raise ValueError(f"Pasta fora dos relatórios: {alvo}")
+    shutil.rmtree(alvo)
+
+
+def exportar_planilha_geral(relatorios: list[dict], destino: Path) -> Path:
+    classes = []
+    for r in relatorios:
+        for c in ((r.get("quadrante") or {}).get("contagem_por_classe") or {}):
+            if c not in classes:
+                classes.append(c)
+    with Path(destino).open("w", newline="", encoding="utf-8-sig") as f:
+        w = csv.writer(f, delimiter=";")
+        w.writerow(["Amostra", "Data", "Pasta", "Fotos", "Fotos encaixadas", "Nematoides no quadrante (IA)"]
+                   + [f"IA - {c}" for c in classes]
+                   + ["Contagem conferida", "Diferenca (conferida - IA)", "Nematoides nos videos",
+                      "Arquivos com erro", "Observacoes", "Aviso"])
+        for r in relatorios:
+            q = r.get("quadrante") or {}
+            itens = r.get("itens", [])
+            fotos = [e for e in itens if e["tipo"] == "foto"]
+            videos = [e for e in itens if e["tipo"] == "video" and e["status"] == "ok"]
+            ia = q.get("contagem_detectada")
+            conf = (r.get("conferencia") or {}).get("contagem")
+            w.writerow([
+                r.get("amostra") or Path(r["pasta_origem"]).name,
+                r["criado_em"].replace("T", " "),
+                r["pasta_origem"],
+                len(fotos),
+                q.get("fotos_encaixadas", ""),
+                "" if ia is None else ia,
+            ] + [(q.get("contagem_por_classe") or {}).get(c, 0) if q else "" for c in classes] + [
+                "" if conf is None else conf,
+                "" if conf is None or ia is None else conf - ia,
+                sum(e.get("contagem_detectada") or 0 for e in videos) if videos else "",
+                sum(1 for e in itens if e["status"] != "ok"),
+                r.get("observacoes", ""),
+                r.get("aviso", ""),
+            ])
+    return Path(destino)

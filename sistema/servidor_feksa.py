@@ -1,17 +1,3 @@
-"""
-Servidor do Feksa - Recebimento de Fotos e Vídeos e Inferência com IA
-=====================================================================
-Cria a estrutura de armazenamento para fotos e vídeos enviados pelo laboratório,
-executa o modelo de IA treinado para reconhecimento de nematoides (tanto em
-imagens estáticas quanto em vídeos) e devolve o resultado em JSON.
-
-Dependências:
-    pip install -r requirements.txt   (na raiz do nematode-counter)
-
-Como executar no servidor do Feksa (com GPU):
-    uvicorn servidor_feksa:app --host 0.0.0.0 --port 8000 --workers 1
-"""
-
 from contextlib import asynccontextmanager
 from datetime import datetime
 from pathlib import Path
@@ -35,34 +21,26 @@ from pydantic import BaseModel
 
 from gerenciador_armazenamento import limpar_armazenamento_servidor
 
-# ==============================================================================
-# CONFIGURAÇÕES (ajuste conforme o ambiente do servidor do Feksa)
-# ==============================================================================
 BASE_DIR = Path(__file__).resolve().parent
-RAIZ_REPOSITORIO = BASE_DIR.parent  # pasta do nematode-counter (código da IA em src/)
+RAIZ_REPOSITORIO = BASE_DIR.parent
 PASTA_FOTOS_RECEBIDAS = BASE_DIR / "armazenamento_feksa" / "fotos_recebidas"
 PASTA_VIDEOS_RECEBIDOS = BASE_DIR / "armazenamento_feksa" / "videos_recebidos"
 PASTA_RESULTADOS = BASE_DIR / "armazenamento_feksa" / "resultados"
 PASTA_MARCADAS = BASE_DIR / "armazenamento_feksa" / "imagens_marcadas"
-PASTA_DETECCOES = BASE_DIR / "armazenamento_feksa" / "deteccoes"  # caixas de cada foto, para o quadrante
-PASTA_LOTES = BASE_DIR / "armazenamento_feksa" / "lotes"  # quais fotos pertencem a cada envio
-PASTA_INDICE = BASE_DIR / "armazenamento_feksa" / "indice"  # hash do arquivo -> resposta já calculada
+PASTA_DETECCOES = BASE_DIR / "armazenamento_feksa" / "deteccoes"
+PASTA_LOTES = BASE_DIR / "armazenamento_feksa" / "lotes"
+PASTA_INDICE = BASE_DIR / "armazenamento_feksa" / "indice"
 
-# Configurações podem vir do arquivo .env na raiz do repositório (nunca vai para o GitHub).
 try:
     from dotenv import load_dotenv
     load_dotenv(RAIZ_REPOSITORIO / ".env")
 except ImportError:
     pass
 
-# Chave de autenticação entre o PC do laboratório e o servidor. Obrigatória: sem ela o
-# servidor não sobe (só para testes locais: FEKSA_SEM_CHAVE=1).
 API_KEY_ESPERADA = os.getenv("FEKSA_API_KEY", None)
-# Maior arquivo aceito (vídeos longos podem ser grandes) e espaço livre mínimo no servidor.
 LIMITE_UPLOAD_BYTES = int(float(os.getenv("FEKSA_LIMITE_UPLOAD_MB", "4096")) * 1024 * 1024)
 ESPACO_MINIMO_SERVIDOR_BYTES = int(float(os.getenv("FEKSA_MIN_LIVRE_GB", "10")) * 1_000_000_000)
 
-# Modelo treinado (best.pt) e confiança mínima padrão das detecções.
 CAMINHO_MODELO = Path(os.getenv(
     "FEKSA_MODELO",
     str(RAIZ_REPOSITORIO / "runs" / "detect" / "treino_nematoides" / "weights" / "best.pt"),
@@ -73,15 +51,13 @@ EXTENSOES_FOTO = {".jpg", ".jpeg", ".png", ".bmp", ".tif", ".tiff", ".webp"}
 EXTENSOES_VIDEO = {".mp4", ".avi", ".mov", ".mkv", ".wmv"}
 EXTENSOES_PERMITIDAS = EXTENSOES_FOTO | EXTENSOES_VIDEO
 
-# Vídeo: 1 = analisa todos os quadros (melhor para o rastreamento); 2 = um a cada dois etc.
 PASSO_QUADROS_VIDEO = int(os.getenv("FEKSA_PASSO_QUADROS_VIDEO", "1"))
-# Um nematoide rastreado só conta se aparecer em pelo menos esse número de quadros analisados.
 MIN_QUADROS_POR_NEMATOIDE = int(os.getenv("FEKSA_MIN_QUADROS", "3"))
 INTERVALO_LIMPEZA_SEG = 60 * 60
 TAREFA_LIMPEZA = None
 LOCK_INFERENCIA = asyncio.Lock()
-LOCK_QUADRANTE = asyncio.Lock()  # costura usa CPU: uma de cada vez, sem bloquear as análises na GPU
-EM_ANDAMENTO: dict = {}  # chave do arquivo -> análise rodando agora (reenvios esperam por ela)
+LOCK_QUADRANTE = asyncio.Lock()
+EM_ANDAMENTO: dict = {}
 logger = logging.getLogger(__name__)
 
 for pasta in (PASTA_FOTOS_RECEBIDAS, PASTA_VIDEOS_RECEBIDOS, PASTA_RESULTADOS, PASTA_MARCADAS,
@@ -90,21 +66,14 @@ for pasta in (PASTA_FOTOS_RECEBIDAS, PASTA_VIDEOS_RECEBIDOS, PASTA_RESULTADOS, P
 
 sys.path.insert(0, str(RAIZ_REPOSITORIO / "src"))
 
-# ==============================================================================
-# CARREGAMENTO E EXECUÇÃO DO MODELO DE IA
-# ==============================================================================
 MODELO_IA = None
-IDENTIDADE_MODELO = ""  # muda quando o best.pt ou os parâmetros mudam: invalida respostas guardadas
+IDENTIDADE_MODELO = ""
 DISPOSITIVO = None
 NOME_DISPOSITIVO = ""
 ERRO_MODELO = None
 
 
 def carregar_modelo():
-    """
-    Carrega o modelo YOLOv11 treinado (best.pt) uma única vez, na GPU se houver.
-    Se o arquivo não existir, o servidor sobe mesmo assim e o /saude mostra o problema.
-    """
     global DISPOSITIVO, NOME_DISPOSITIVO, ERRO_MODELO, IDENTIDADE_MODELO
     if not CAMINHO_MODELO.is_file():
         ERRO_MODELO = f"Modelo não encontrado em {CAMINHO_MODELO}"
@@ -127,7 +96,6 @@ def carregar_modelo():
 
 
 def executar_ia_foto(caminho_imagem: Path, conf: float | None = None) -> dict:
-    """Executa a IA em uma foto estática salva no servidor do Feksa."""
     if MODELO_IA is None:
         raise RuntimeError(ERRO_MODELO or "Modelo de IA não foi carregado.")
 
@@ -136,12 +104,11 @@ def executar_ia_foto(caminho_imagem: Path, conf: float | None = None) -> dict:
     conf = CONFIANCA_PADRAO if conf is None else conf
     marcada = PASTA_MARCADAS / f"{caminho_imagem.stem}.jpg"
     resultado = analisar_imagem(MODELO_IA, caminho_imagem, conf, DISPOSITIVO, salvar_marcada=marcada, com_caixas=True)
-    # as caixas ficam no servidor (para montar o quadrante); a resposta leva só a contagem
     (PASTA_DETECCOES / f"{caminho_imagem.stem}.json").write_text(
         json.dumps(resultado.pop("deteccoes"), ensure_ascii=False), encoding="utf-8"
     )
     resultado.update({
-        "analise_concluida": True,  # inclusive quando nenhuma detecção foi encontrada
+        "analise_concluida": True,
         "confianca_minima": conf,
         "imagem_marcada": marcada.name,
         "tamanho_arquivo_bytes": caminho_imagem.stat().st_size,
@@ -150,10 +117,6 @@ def executar_ia_foto(caminho_imagem: Path, conf: float | None = None) -> dict:
 
 
 def executar_ia_video(caminho_video: Path, conf: float | None = None) -> dict:
-    """
-    Executa a IA em um vídeo salvo no servidor do Feksa, rastreando cada nematoide
-    (YOLO + ByteTrack) para não contar o mesmo indivíduo em vários quadros.
-    """
     if MODELO_IA is None:
         raise RuntimeError(ERRO_MODELO or "Modelo de IA não foi carregado.")
 
@@ -193,7 +156,6 @@ async def limpar_armazenamento_periodicamente():
 
 
 def verificar_configuracao():
-    """Recusa subir sem chave de acesso: com --host 0.0.0.0, qualquer máquina da rede poderia enviar arquivos."""
     sem_chave = os.getenv("FEKSA_SEM_CHAVE", "").strip().lower() in {"1", "true", "s", "sim"}
     if not API_KEY_ESPERADA and not sem_chave:
         raise RuntimeError(
@@ -253,7 +215,7 @@ _LOCK_LOTES = threading.Lock()
 
 
 def _registrar_no_lote(lote: str, nome_original: str, caminho_midia: Path, tipo_midia: str):
-    with _LOCK_LOTES:  # dois envios do mesmo lote ao mesmo tempo não podem perder uma foto
+    with _LOCK_LOTES:
         arquivo = PASTA_LOTES / f"{lote}.json"
         itens = json.loads(arquivo.read_text(encoding="utf-8")) if arquivo.exists() else []
         item = {"arquivo_original": nome_original, "arquivo_servidor": caminho_midia.name, "tipo_midia": tipo_midia}
@@ -265,10 +227,6 @@ def _registrar_no_lote(lote: str, nome_original: str, caminho_midia: Path, tipo_
 
 
 def executar_quadrante(lote: str, arquivos_servidor: list[str] | None = None) -> dict:
-    """
-    Costura as fotos do lote (com sobreposição) e conta cada nematoide uma vez só.
-    `arquivos_servidor`: se vier, só essas fotos entram (as que o laboratório arquivou como analisadas).
-    """
     from quadrante import montar_quadrante
 
     arquivo = PASTA_LOTES / f"{lote}.json"
@@ -302,7 +260,6 @@ class ArquivoGrandeDemais(Exception):
 
 
 def _salvar_upload_com_hash(origem, destino: Path, limite_bytes: int) -> str:
-    """Grava o upload em blocos, calculando o SHA-256 e parando se passar do limite."""
     h = hashlib.sha256()
     total = 0
     try:
@@ -325,7 +282,6 @@ def _salvar_upload_com_hash(origem, destino: Path, limite_bytes: int) -> str:
 
 
 def _resposta_em_cache(chave: str) -> dict | None:
-    """Resposta já calculada para o mesmo arquivo, confiança e modelo (enquanto o servidor guardar)."""
     indice = PASTA_INDICE / f"{chave}.json"
     try:
         nome_salvo = json.loads(indice.read_text(encoding="utf-8"))["arquivo_servidor"]
@@ -340,7 +296,6 @@ def _resposta_em_cache(chave: str) -> dict | None:
 
 
 def _renovar_prazo(nome_salvo: str, chave: str, tipo_midia: str | None):
-    """Reaproveitar uma análise conta como uso: os arquivos dela ganham mais 48 h no servidor."""
     stem = Path(nome_salvo).stem
     pasta = PASTA_VIDEOS_RECEBIDOS if tipo_midia == "video" else PASTA_FOTOS_RECEBIDAS
     for caminho in (pasta / nome_salvo, PASTA_RESULTADOS / f"{stem}.json", PASTA_DETECCOES / f"{stem}.json",
@@ -359,12 +314,8 @@ def _autorizar(x_api_key: str | None):
         raise HTTPException(status_code=401, detail="Chave de API inválida.")
 
 
-# ==============================================================================
-# ROTAS DA API
-# ==============================================================================
 @app.get("/saude")
 def verificar_saude():
-    """Verifica se o servidor do Feksa e o modelo estão ativos."""
     return {
         "status": "online",
         "modelo_carregado": MODELO_IA is not None,
@@ -385,17 +336,8 @@ async def receber_e_analisar_midia(
     conf: Annotated[float | None, Form()] = None,
     lote: Annotated[str | None, Form()] = None,
 ):
-    """
-    Recebe uma foto ou vídeo do computador do laboratório, salva na pasta
-    correspondente no servidor do Feksa, executa a IA e devolve o resultado em JSON.
-
-    O mesmo arquivo (mesmo conteúdo, mesma confiança) nunca é analisado duas vezes:
-    se ele chegar de novo (reenvio depois de timeout, planilha travada etc.), a resposta
-    guardada é devolvida; se a primeira análise ainda estiver rodando, o reenvio espera por ela.
-    """
     _autorizar(x_api_key)
     if MODELO_IA is None:
-        # 503 mantém a mídia na fila do laboratório para nova tentativa
         raise HTTPException(status_code=503, detail=ERRO_MODELO or "Modelo de IA não foi carregado.")
     if conf is not None and not 0.0 < conf < 1.0:
         raise HTTPException(status_code=400, detail="A confiança mínima precisa estar entre 0 e 1.")
@@ -415,7 +357,6 @@ async def receber_e_analisar_midia(
     pasta_destino = PASTA_VIDEOS_RECEBIDOS if eh_video else PASTA_FOTOS_RECEBIDAS
 
     if shutil.disk_usage(pasta_destino).free < ESPACO_MINIMO_SERVIDOR_BYTES:
-        # 507: a mídia fica na fila do laboratório até liberarem espaço no servidor
         raise HTTPException(status_code=507, detail="Servidor sem espaço em disco para receber mídias.")
 
     temporario = pasta_destino / f".recebendo_{uuid.uuid4().hex}{extensao}"
@@ -429,8 +370,6 @@ async def receber_e_analisar_midia(
     conf_usada = CONFIANCA_PADRAO if conf is None else conf
     chave = f"{sha}_{conf_usada:.4f}_{IDENTIDADE_MODELO}"
 
-    # cache, análise em andamento e registro da nova análise sem nenhum await no meio: no asyncio
-    # isso é atômico, então dois envios do mesmo arquivo nunca disparam duas análises
     resposta = _resposta_em_cache(chave)
     if resposta is None and chave in EM_ANDAMENTO:
         try:
@@ -444,7 +383,6 @@ async def receber_e_analisar_midia(
         if lote:
             await asyncio.to_thread(_registrar_no_lote, lote, nome_original,
                                     Path(resposta["arquivo_servidor"]), tipo_midia)
-        # o nome é o deste envio (o mesmo conteúdo pode ter chegado antes com outro nome)
         return JSONResponse(content={**resposta, "arquivo_original": nome_original, "reaproveitada": True},
                             status_code=200)
 
@@ -486,7 +424,7 @@ async def receber_e_analisar_midia(
         futuro.set_result(resposta)
     except Exception as erro:
         futuro.set_exception(erro)
-        futuro.exception()  # marca a exceção como tratada (pode não haver ninguém esperando)
+        futuro.exception()
         raise HTTPException(
             status_code=500,
             detail=f"Erro ao executar a IA em '{nome_salvo}' ({tipo_midia}): {erro}",
@@ -501,7 +439,6 @@ async def receber_e_analisar_midia(
 
 @app.get("/imagem/{nome}")
 def baixar_imagem_marcada(nome: str, x_api_key: str | None = Header(default=None)):
-    """Devolve a foto (ou o quadro do vídeo) com as detecções desenhadas."""
     _autorizar(x_api_key)
     caminho = PASTA_MARCADAS / Path(nome).name
     if Path(nome).name != nome or not caminho.is_file():
@@ -519,10 +456,6 @@ async def montar_quadrante_do_lote(
     x_api_key: str | None = Header(default=None),
     pedido: Annotated[PedidoQuadrante | None, Body()] = None,
 ):
-    """
-    Junta as fotos já analisadas de um lote num quadrante único (costura pelas bordas
-    sobrepostas) e devolve a contagem sem repetir o nematoide que aparece em duas fotos.
-    """
     _autorizar(x_api_key)
     if not LOTE_VALIDO.fullmatch(lote):
         raise HTTPException(status_code=400, detail="Identificador de lote inválido.")

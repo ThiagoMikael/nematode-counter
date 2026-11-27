@@ -1,19 +1,3 @@
-"""
-Cliente do Laboratório - Envio Automático de Fotos e Vídeos para o Servidor Feksa
-=================================================================================
-Monitora uma pasta no computador do laboratório, envia automaticamente novas
-fotos e vídeos para o servidor do Feksa, recebe a resposta da IA e salva os
-resultados localmente (em JSON individual e em uma planilha CSV consolidada).
-
-Coloque as mídias em midias_para_enviar/fotos ou midias_para_enviar/videos.
-
-Dependências:
-    pip install requests
-
-Como executar no computador do laboratório:
-    python cliente_laboratorio.py
-"""
-
 from datetime import datetime
 import errno
 from logging.handlers import RotatingFileHandler
@@ -36,9 +20,6 @@ from gerenciador_armazenamento import (
     verificar_espaco_e_solicitar_remocao,
 )
 
-# ==============================================================================
-# CONFIGURAÇÕES (ajuste com o IP/porta real do servidor do Feksa)
-# ==============================================================================
 SERVIDOR_FEKSA_URL = os.getenv(
     "FEKSA_SERVER_URL",
     "http://[IP_DO_SERVIDOR_FEKSA]:8000/analisar",
@@ -60,13 +41,13 @@ ARQUIVO_CSV_LOG = PASTA_RESULTADOS / "historico_analises.csv"
 ARQUIVO_CONTROLE_RETENCAO = PASTA_RESULTADOS / "controle_retencao_midias.json"
 
 INTERVALO_VERIFICACAO_SEG = 2.0
-ESPERA_MAXIMA_SERVIDOR_SEG = 60.0  # servidor fora do ar: espera dobra a cada falha até esse limite
+ESPERA_MAXIMA_SERVIDOR_SEG = 60.0
 TIMEOUT_FOTO_SEG = 60
-TIMEOUT_VIDEO_SEG = 600  # 10 minutos para envio e processamento de vídeos na GPU
-TIMEOUT_QUADRANTE_SEG = 1800  # costurar muitas fotos pode levar vários minutos
-TENTATIVAS_MAXIMAS = 3  # erro do servidor na mesma mídia (ex.: foto corrompida) antes de desistir dela
+TIMEOUT_VIDEO_SEG = 600
+TIMEOUT_QUADRANTE_SEG = 1800
+TENTATIVAS_MAXIMAS = 3
 ESPACO_LIVRE_MINIMO_BYTES = 100_000_000_000
-INTERVALO_ALERTA_ESPACO_SEG = 3600  # 1 hora entre alertas caso o usuário recuse a limpeza
+INTERVALO_ALERTA_ESPACO_SEG = 3600
 
 EXTENSOES_FOTO = {".jpg", ".jpeg", ".png", ".bmp", ".tif", ".tiff", ".webp"}
 EXTENSOES_VIDEO = {".mp4", ".avi", ".mov", ".mkv", ".wmv"}
@@ -84,23 +65,18 @@ CABECALHO_CSV = [
     "situacao",
 ]
 
-# Resultado de cada envio (devolvido por enviar_midia_detalhado):
-OK = "ok"                        # analisada e arquivada em midias_enviadas
-REDE = "rede"                    # servidor fora do ar/ocupado: mídia fica na fila, tenta de novo
-CONFIGURACAO = "configuracao"    # chave de acesso errada: mídia fica na fila até corrigirem
-EM_USO = "em_uso"                # mídia aberta em outro programa: tenta de novo
-REPETIR = "repetir"              # servidor falhou nesta mídia: tenta de novo até TENTATIVAS_MAXIMAS
-ERRO = "erro"                    # desistiu desta mídia: foi para midias_com_erro
-NAO_CONCLUIDA = "nao_concluida"  # servidor respondeu sem confirmar a análise: midias_com_erro
+OK = "ok"
+REDE = "rede"
+CONFIGURACAO = "configuracao"
+EM_USO = "em_uso"
+REPETIR = "repetir"
+ERRO = "erro"
+NAO_CONCLUIDA = "nao_concluida"
 
 log = logging.getLogger("feksa.cliente")
 
 
-# ==============================================================================
-# REGISTRO (LOG)
-# ==============================================================================
 class _ParaSaidaAtual(logging.Handler):
-    """Mostra o log no terminal ou na janela (que troca o sys.stdout) no momento da mensagem."""
 
     def emit(self, registro):
         try:
@@ -110,7 +86,6 @@ class _ParaSaidaAtual(logging.Handler):
 
 
 def configurar_log():
-    """Log no terminal/janela e em resultados_recebidos/cliente.log (guarda as últimas semanas)."""
     raiz = logging.getLogger("feksa")
     if getattr(raiz, "_configurado", False):
         return
@@ -131,9 +106,6 @@ def configurar_log():
     raiz._configurado = True
 
 
-# ==============================================================================
-# PASTAS E ARQUIVOS
-# ==============================================================================
 def preparar_pastas():
     pastas = (
         PASTA_ENTRADA_FOTOS,
@@ -153,7 +125,6 @@ def preparar_pastas():
 
 
 def caminho_sem_sobrescrever(pasta: Path, nome: str) -> Path:
-    """Gera um caminho livre, preservando mídias com nomes repetidos."""
     destino = pasta / nome
     indice = 1
     while destino.exists():
@@ -163,7 +134,6 @@ def caminho_sem_sobrescrever(pasta: Path, nome: str) -> Path:
 
 
 def organizar_midias_antigas(pasta_raiz: Path, pasta_fotos: Path, pasta_videos: Path):
-    """Move mídias que estavam diretamente nas pastas antigas para as subpastas."""
     for midia in pasta_raiz.iterdir():
         if not midia.is_file():
             continue
@@ -183,13 +153,6 @@ def organizar_midias_antigas(pasta_raiz: Path, pasta_fotos: Path, pasta_videos: 
 
 
 def aguardar_arquivo_estavel(caminho: Path) -> bool:
-    """
-    Garante que o software da câmera/microscópio terminou de gravar a foto ou vídeo
-    e liberou o bloqueio do arquivo no sistema operacional.
-    Vídeos recebem uma janela de verificação maior antes do envio.
-    Arquivos somente-leitura (copiados de pendrive, por exemplo) não podem ser abertos
-    para escrita; para eles vale só o tamanho estável e a última modificação antiga.
-    """
     espera = 1.5 if caminho.suffix.lower() in EXTENSOES_VIDEO else 0.5
     try:
         tamanho_inicial = caminho.stat().st_size
@@ -227,15 +190,11 @@ def _gravar_json(caminho: Path, dados):
     temporario.replace(caminho)
 
 
-# ==============================================================================
-# HISTÓRICO CSV
-# ==============================================================================
 def _arquivo_pendentes() -> Path:
     return ARQUIVO_CSV_LOG.with_name("historico_pendente.jsonl")
 
 
 def _ler_cabecalho_csv() -> list[str] | None:
-    """Cabeçalho do histórico, ou None se o arquivo foi regravado em outra codificação (ex.: Excel em ANSI)."""
     try:
         with ARQUIVO_CSV_LOG.open(encoding="utf-8-sig", newline="") as f:
             return next(csv.reader(f, delimiter=";"), [])
@@ -246,8 +205,6 @@ def _ler_cabecalho_csv() -> list[str] | None:
 def _escrever_no_csv(linhas: list[list]):
     if ARQUIVO_CSV_LOG.exists() and ARQUIVO_CSV_LOG.stat().st_size > 0:
         if _ler_cabecalho_csv() != CABECALHO_CSV:
-            # formato antigo (sem a coluna situacao) ou regravado pelo Excel em outra codificação:
-            # o arquivo é guardado como está e um histórico novo começa
             antigo = caminho_sem_sobrescrever(
                 ARQUIVO_CSV_LOG.parent, f"{ARQUIVO_CSV_LOG.stem}_ate_{datetime.now():%Y%m%d}.csv"
             )
@@ -264,7 +221,6 @@ def _escrever_no_csv(linhas: list[list]):
 
 
 def _ler_pendentes() -> list[list]:
-    """Linhas que esperam a planilha ser fechada. Linhas ilegíveis vão para um arquivo à parte."""
     arquivo = _arquivo_pendentes()
     if not arquivo.exists():
         return []
@@ -287,11 +243,6 @@ def _ler_pendentes() -> list[list]:
 
 
 def registrar_csv(dados_resposta: dict, situacao: str = "analisada"):
-    """
-    Acrescenta uma linha no CSV local do laboratório com o resultado da IA. Nunca levanta exceção:
-    se a planilha estiver aberta no Excel (arquivo travado) ou ilegível, a linha fica guardada em
-    historico_pendente.jsonl e entra na planilha na próxima gravação. Nada é reenviado por causa dela.
-    """
     resultado_ia = dados_resposta.get("resultado_ia", {}) or {}
     linha = [
         datetime.now().isoformat(timespec="seconds"),
@@ -322,14 +273,10 @@ def registrar_csv(dados_resposta: dict, situacao: str = "analisada"):
             _arquivo_pendentes().unlink(missing_ok=True)
             log.info("[HISTÓRICO] %s linha(s) pendente(s) gravada(s) na planilha.", len(pendentes))
         except OSError as erro:
-            # se o pendente não puder ser apagado, as linhas seriam gravadas de novo: avisa no log
             log.error("[HISTÓRICO] Linhas pendentes gravadas, mas %s não pôde ser apagado: %s",
                       _arquivo_pendentes().name, erro)
 
 
-# ==============================================================================
-# TENTATIVAS POR MÍDIA
-# ==============================================================================
 def _arquivo_tentativas() -> Path:
     return PASTA_RESULTADOS / "tentativas_envio.json"
 
@@ -350,7 +297,6 @@ def _zerar_tentativas(chave: str | None):
 
 
 def _zerar_tentativas_do_arquivo(caminho: Path):
-    """Esquece as falhas anteriores desta mídia (só calcula o hash se houver alguma falha guardada)."""
     try:
         if not _ler_json(_arquivo_tentativas(), {}):
             return
@@ -360,15 +306,10 @@ def _zerar_tentativas_do_arquivo(caminho: Path):
 
 
 def _mover(origem: Path, destino: Path):
-    """
-    Renomeia a mídia. Na mesma unidade, ou dá certo inteiro ou falha sem deixar cópia (no Windows,
-    arquivo aberto em outro programa dá PermissionError). shutil.move copiaria e depois falharia ao
-    apagar o original, deixando a mídia duplicada.
-    """
     try:
         os.replace(origem, destino)
     except OSError as erro:
-        if erro.errno == errno.EXDEV:  # outra unidade de disco: só aí copia e apaga
+        if erro.errno == errno.EXDEV:
             shutil.move(str(origem), str(destino))
         else:
             raise
@@ -381,13 +322,6 @@ def _mover_para_erros(caminho_midia: Path, eh_video: bool):
 
 
 def _classificar_http(codigo: int) -> str:
-    """
-    Decide o que fazer com cada resposta de erro do servidor:
-    - 502/503/504/507/408/429: servidor fora do ar, iniciando, ocupado ou sem espaço -> tenta de novo (sem limite)
-    - 401/403: chave errada -> mídia fica na fila até a configuração ser corrigida
-    - 400/413/415/422: a mídia em si não é aceita -> vai direto para midias_com_erro
-    - 500 e outros: falha da IA nesta mídia (ex.: arquivo corrompido) -> tentativas limitadas
-    """
     if codigo in (408, 429, 502, 503, 504, 507):
         return REDE
     if codigo in (401, 403):
@@ -404,17 +338,12 @@ def _detalhe_erro(resposta) -> str:
         return getattr(resposta, "text", "") or str(getattr(resposta, "status_code", ""))
 
 
-# ==============================================================================
-# COMUNICAÇÃO COM O SERVIDOR
-# ==============================================================================
 def url_base_servidor() -> str:
-    """Endereço do servidor sem o caminho /analisar (ex.: http://192.168.1.50:8000)."""
     url = SERVIDOR_FEKSA_URL.rstrip("/")
     return url[: -len("/analisar")] if url.endswith("/analisar") else url
 
 
 def baixar_imagem_marcada(nome_servidor: str, nome_base: str) -> Path | None:
-    """Baixa do servidor a foto (ou quadro do vídeo) com as detecções desenhadas."""
     headers = {"X-API-Key": API_KEY} if API_KEY else {}
     resposta = requests.get(
         f"{url_base_servidor()}/imagem/{quote(nome_servidor)}",
@@ -430,10 +359,6 @@ def baixar_imagem_marcada(nome_servidor: str, nome_base: str) -> Path | None:
 
 
 def montar_quadrante(lote: str, pasta_destino: Path, arquivos_servidor: list[str] | None = None) -> dict:
-    """
-    Pede ao servidor o quadrante montado do lote e baixa a imagem para `pasta_destino`.
-    `arquivos_servidor`: só as fotos que o laboratório arquivou como analisadas entram no quadrante.
-    """
     headers = {"X-API-Key": API_KEY} if API_KEY else {}
     corpo = {"arquivos_servidor": arquivos_servidor} if arquivos_servidor is not None else None
     resposta = requests.post(f"{url_base_servidor()}/quadrante/{quote(lote)}", headers=headers,
@@ -458,7 +383,6 @@ def enviar_midia(caminho_midia: Path) -> bool:
 
 
 def _completar_registro_local(dados: dict, nome_base: str):
-    """Imagem marcada + JSON local. Roda depois que a mídia já foi arquivada: falha aqui só gera aviso."""
     nome_imagem = dados["resultado_ia"].get("imagem_marcada")
     if isinstance(nome_imagem, str) and nome_imagem:
         try:
@@ -480,18 +404,6 @@ def enviar_midia_detalhado(
     tentativas_maximas: int | None = None,
     nome_envio: str | None = None,
 ):
-    """
-    Envia uma mídia e devolve (status, dados, mensagem). Os status estão no topo do arquivo.
-    `nome_envio` é o nome informado ao servidor (a interface envia cópias e informa o nome original).
-
-    Ordem dos efeitos, para nunca ficar meio feito:
-    1. resposta válida do servidor;
-    2. mover a mídia (renomear: se ela estiver aberta em outro programa, falha inteira e nada
-       foi gravado, então a mídia continua na fila sem duplicar nada);
-    3. registrar a retenção (se falhar, a mídia volta para onde estava);
-    4. a partir daqui a análise está garantida: imagem marcada, JSON e CSV só podem gerar aviso,
-       nunca mudar o resultado nem causar reenvio.
-    """
     eh_video = caminho_midia.suffix.lower() in EXTENSOES_VIDEO
     tipo = "vídeo" if eh_video else "foto"
     timeout_seg = TIMEOUT_VIDEO_SEG if eh_video else TIMEOUT_FOTO_SEG
@@ -506,7 +418,7 @@ def enviar_midia_detalhado(
     if conf is not None:
         dados_formulario["conf"] = str(conf)
     if lote:
-        dados_formulario["lote"] = lote  # o servidor agrupa as fotos para montar o quadrante
+        dados_formulario["lote"] = lote
     dados_formulario = dados_formulario or None
 
     log.info("[ENVIO] Enviando %s '%s' para o servidor do Feksa...", tipo, nome_envio)
@@ -582,7 +494,6 @@ def enviar_midia_detalhado(
             _mover(caminho_enviado, caminho_midia)
             raise
 
-        # análise garantida e mídia arquivada: daqui para baixo nada muda o status
         _zerar_tentativas_do_arquivo(caminho_enviado)
         _completar_registro_local(dados, nome_base)
         registrar_csv(dados, situacao="analisada")
@@ -607,9 +518,6 @@ def enviar_midia_detalhado(
         return ERRO, dados, str(erro)
 
 
-# ==============================================================================
-# MONITORAMENTO DA PASTA
-# ==============================================================================
 def _limpar_retencao():
     try:
         removidas = limpar_midias_do_dia_anterior(PASTA_ENVIADAS, ARQUIVO_CONTROLE_RETENCAO)
@@ -644,7 +552,7 @@ def monitorar_pasta():
     _verificar_espaco()
     ultimo_alerta_espaco = time.monotonic()
     data_ultima_limpeza = datetime.now().date()
-    espera_servidor = INTERVALO_VERIFICACAO_SEG  # cresce enquanto o servidor continuar fora
+    espera_servidor = INTERVALO_VERIFICACAO_SEG
 
     while True:
         try:
@@ -665,7 +573,6 @@ def monitorar_pasta():
                     continue
                 status, _, _ = enviar_midia_detalhado(midia)
                 if status in (REDE, CONFIGURACAO):
-                    # servidor fora: não adianta tentar o resto da fila agora; espera cada vez mais
                     espera_servidor = min(ESPERA_MAXIMA_SERVIDOR_SEG, espera_servidor * 2)
                     espera = espera_servidor
                     log.info("Nova tentativa em %.0f s.", espera)
@@ -680,7 +587,6 @@ def monitorar_pasta():
             log.info("Monitoramento encerrado pelo usuário.")
             break
         except Exception:
-            # nenhum erro isolado pode derrubar o monitoramento: registra e continua
             log.exception("[ERRO] Falha inesperada no monitoramento; continuando em 5 s.")
             try:
                 time.sleep(5)

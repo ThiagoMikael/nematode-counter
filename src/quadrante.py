@@ -1,30 +1,19 @@
-"""Monta o quadrante completo do microscopio a partir de fotos com sobreposicao e conta sem repetir.
-
-Como funciona:
-1. Acha pontos caracteristicos (SIFT) em cada foto e compara todos os pares.
-2. Para cada par com sobreposicao, estima o deslocamento entre as fotos (a platina do
-   microscopio so desliza, entao o modelo e de translacao pura, com RANSAC contra ruido).
-3. Resolve a posicao de todas as fotos de uma vez (minimos quadrados), o que corrige o
-   acumulo de erro de foto em foto.
-4. Cola as fotos numa tela unica, leva as caixas de deteccao de cada foto para essa tela e
-   remove as duplicadas: duas caixas de fotos diferentes que cobrem o mesmo lugar contam uma vez.
-"""
 from itertools import combinations
 from pathlib import Path
 
 import numpy as np
 
-LADO_ANALISE = 1200        # fotos reduzidas para achar a sobreposicao (rapido e suficiente)
-MIN_CORRESPONDENCIAS = 20  # pontos concordantes minimos para aceitar que duas fotos se encostam
-TOLERANCIA_PX = 3.0        # erro aceito (na escala reduzida) entre deslocamentos concordantes
-LIMITE_SOBREPOSICAO = 0.5  # fracao da caixa menor coberta pela outra para considerar o mesmo nematoide
-LIMITE_IOU_OUTRA_CLASSE = 0.5  # classes diferentes so sao o mesmo objeto se as caixas quase coincidem
+LADO_ANALISE = 1200
+MIN_CORRESPONDENCIAS = 20
+TOLERANCIA_PX = 3.0
+LIMITE_SOBREPOSICAO = 0.5
+LIMITE_IOU_OUTRA_CLASSE = 0.5
 PONTOS_POR_FOTO = 3000
-TODOS_OS_PARES_ATE = 30    # ate esse numero de fotos compara todos os pares (exato)
-CANDIDATOS_POR_FOTO = 10   # acima disso, cada foto so e comparada com as 10 mais parecidas
-LIMITE_SOBREPOSICAO_CORTADA = 0.1  # mais tolerante quando uma das caixas foi cortada pela borda da foto
-MARGEM_BORDA_PX = 4        # caixa a essa distancia da borda da foto e tratada como nematoide cortado
-LADO_MAX_MOSAICO = 8000    # o quadrante salvo e reduzido se passar disso
+TODOS_OS_PARES_ATE = 30
+CANDIDATOS_POR_FOTO = 10
+LIMITE_SOBREPOSICAO_CORTADA = 0.1
+MARGEM_BORDA_PX = 4
+LADO_MAX_MOSAICO = 8000
 
 
 def _carregar(caminho):
@@ -37,12 +26,11 @@ def _carregar(caminho):
     esc = min(1.0, LADO_ANALISE / max(h, w))
     pequena = cv2.resize(img, (round(w * esc), round(h * esc)), interpolation=cv2.INTER_AREA) if esc < 1 else img
     cinza = cv2.cvtColor(pequena, cv2.COLOR_BGR2GRAY)
-    cinza = cv2.createCLAHE(clipLimit=2.0, tileGridSize=(8, 8)).apply(cinza)  # realca textura fraca da lamina
+    cinza = cv2.createCLAHE(clipLimit=2.0, tileGridSize=(8, 8)).apply(cinza)
     return img, cinza, esc
 
 
 def _deslocamento(a, b, rng):
-    """Posicao da foto b no sistema da foto a (pixels reais), ou None se nao se sobrepoem."""
     if a["desc"] is None or b["desc"] is None or len(a["kp"]) < 2 or len(b["kp"]) < 2:
         return None
     pares = _matcher().knnMatch(a["desc"], b["desc"], k=2)
@@ -52,7 +40,7 @@ def _deslocamento(a, b, rng):
 
     pa = np.float32([a["kp"][m.queryIdx].pt for m in bons]) / a["esc"]
     pb = np.float32([b["kp"][m.trainIdx].pt for m in bons]) / b["esc"]
-    d = pa - pb  # cada correspondencia "vota" num deslocamento
+    d = pa - pb
     tol = TOLERANCIA_PX / min(a["esc"], b["esc"])
 
     melhor = None
@@ -65,7 +53,7 @@ def _deslocamento(a, b, rng):
     t = d[melhor].mean(axis=0)
     ha, wa = a["forma"]
     hb, wb = b["forma"]
-    if not (-wb < t[0] < wa and -hb < t[1] < ha):  # deslocamento sem area em comum: falso positivo
+    if not (-wb < t[0] < wa and -hb < t[1] < ha):
         return None
     return t, int(melhor.sum())
 
@@ -77,11 +65,6 @@ def _matcher():
 
 
 def _pares_candidatos(dados):
-    """
-    Pares de fotos a comparar. Ate TODOS_OS_PARES_ATE fotos: todos (exato). Acima disso, comparar
-    todos cresce ao quadrado (100 fotos = 4950 pares); entao um indice unico com os pontos de todas
-    as fotos vota quais fotos se parecem, e cada foto so e comparada com as mais votadas.
-    """
     n = len(dados)
     if n <= TODOS_OS_PARES_ATE:
         return list(combinations(range(n), 2))
@@ -114,7 +97,6 @@ def _pares_candidatos(dados):
 
 
 def _posicoes(n, arestas):
-    """Posicoes globais por minimos quadrados, separadas por grupos de fotos conectadas."""
     vizinhos = {i: set() for i in range(n)}
     for i, j, _, _ in arestas:
         vizinhos[i].add(j)
@@ -141,7 +123,6 @@ def _posicoes(n, arestas):
         if not ars:
             pos[grupo[0]] = np.zeros(2)
             continue
-        # p_j - p_i = t_ij, pesado pelo numero de correspondencias; primeira foto fixa em (0, 0)
         linhas, alvo, pesos = [], [], []
         for i, j, t, peso in ars:
             linha = np.zeros(len(grupo))
@@ -182,11 +163,6 @@ def _cor(indice):
 
 
 def montar_quadrante(fotos, nomes_classes, destino_imagem=None) -> dict:
-    """
-    fotos: lista de dicts {"caminho": Path, "deteccoes": [{"classe", "confianca", "caixa": [x1,y1,x2,y2]}], "nome": str}
-    nomes_classes: lista com os nomes das classes do modelo (para zerar as que nao aparecem).
-    Grava o quadrante marcado em `destino_imagem` e devolve a contagem sem repeticoes.
-    """
     import cv2
 
     if not fotos:
@@ -208,7 +184,6 @@ def montar_quadrante(fotos, nomes_classes, destino_imagem=None) -> dict:
 
     pos, grupos = _posicoes(len(dados), arestas)
 
-    # grupos que nao encaixaram no principal ficam embaixo, separados, para nao sumirem da imagem
     margem = 40
     deslocamento_grupo = {}
     base_y = 0.0
@@ -235,9 +210,6 @@ def montar_quadrante(fotos, nomes_classes, destino_imagem=None) -> dict:
         x1, y1 = min(tela.shape[1], x0 + nw), min(tela.shape[0], y0 + nh)
         tela[y0:y1, x0:x1] = peca[: y1 - y0, : x1 - x0]
 
-    # caixas no sistema do quadrante; a de maior confianca fica e as repetidas de outras fotos saem
-    # um nematoide cortado pela borda de uma foto aparece inteiro (ou a outra parte) na vizinha:
-    # caixas cortadas se fundem com qualquer caixa de outra foto que encoste nelas
     todas = []
     for f, foto in enumerate(fotos):
         ox, oy = global_pos[f]
@@ -248,26 +220,22 @@ def montar_quadrante(fotos, nomes_classes, destino_imagem=None) -> dict:
                        or x2 >= w - MARGEM_BORDA_PX or y2 >= h - MARGEM_BORDA_PX)
             todas.append({**det, "foto": f, "cortada": cortada,
                           "caixa_global": [x1 + ox, y1 + oy, x2 + ox, y2 + oy]})
-    todas.sort(key=lambda d: (d["cortada"], -d["confianca"]))  # inteiras e confiantes primeiro
+    todas.sort(key=lambda d: (d["cortada"], -d["confianca"]))
     mantidas = []
     for det in todas:
         for m in mantidas:
             if m["foto"] == det["foto"]:
                 continue
             if det["classe"] == m["classe"]:
-                # mesma classe: mede quanto da caixa menor está dentro da outra (pega também o nematoide
-                # cortado pela borda de uma foto, que aparece inteiro na vizinha)
                 sobre = _sobreposicao_relativa(m["caixa_global"], det["caixa_global"])
                 cortada = det["cortada"] or m["cortada"]
                 limite = LIMITE_SOBREPOSICAO_CORTADA if cortada else LIMITE_SOBREPOSICAO
             else:
-                # classes diferentes: só é o mesmo objeto (classificado diferente em cada foto) se as
-                # caixas quase coincidem. Um ovo dentro da caixa de um J2 é outro objeto e não some.
                 sobre = _iou(m["caixa_global"], det["caixa_global"])
                 cortada = False
                 limite = LIMITE_IOU_OUTRA_CLASSE
             if sobre > limite:
-                if cortada and m["cortada"] and det["cortada"]:  # duas metades: a caixa passa a cobrir as duas
+                if cortada and m["cortada"] and det["cortada"]:
                     a, b = m["caixa_global"], det["caixa_global"]
                     m["caixa_global"] = [min(a[0], b[0]), min(a[1], b[1]), max(a[2], b[2]), max(a[3], b[3])]
                 break

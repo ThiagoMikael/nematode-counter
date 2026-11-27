@@ -1,24 +1,11 @@
-"""
-Interface do Laboratório - Contador de Nematoides
-=================================================
-Nova análise: escolha a pasta com as fotos (e vídeos) do microscópio e envie ao servidor
-do Feksa. A IA marca cada foto, monta o quadrante completo costurando as fotos pelas bordas
-sobrepostas e conta cada nematoide uma vez só.
-Relatórios: o resultado de cada pasta enviada (quadrante, fotos marcadas e planilha).
-
-As fotos da pasta escolhida não são alteradas: cópias entram na fila do cliente
-(midias_para_enviar) e, depois de analisadas, vão para midias_enviadas, com as mesmas
-regras de retenção do cliente_laboratorio.py.
-
-Rodar: python interface_laboratorio.py   (no Windows: duas vezes em Iniciar.bat)
-"""
 import json
 import os
 import sys
+import time
 from datetime import datetime
 from pathlib import Path
 
-from PySide6.QtCore import QByteArray, QSettings, QSize, Qt, QThread, QTimer, QUrl, Signal
+from PySide6.QtCore import QByteArray, QSettings, QSize, QStandardPaths, Qt, QThread, QTimer, QUrl, Signal
 from PySide6.QtGui import QColor, QDesktopServices, QFont, QIcon, QImage, QImageReader, QPainter, QPixmap
 from PySide6.QtNetwork import QNetworkAccessManager, QNetworkReply, QNetworkRequest
 from PySide6.QtSvg import QSvgRenderer
@@ -26,21 +13,22 @@ from PySide6.QtWidgets import (
     QAbstractItemView, QApplication, QButtonGroup, QDialog, QDialogButtonBox, QFileDialog, QFormLayout,
     QFrame, QGraphicsPixmapItem, QGraphicsScene, QGraphicsView, QGridLayout, QHBoxLayout, QHeaderView,
     QLabel, QLineEdit, QListView, QListWidget, QListWidgetItem, QMainWindow, QMessageBox, QPlainTextEdit,
-    QProgressBar, QPushButton, QSizePolicy, QStackedWidget, QTableWidget, QTableWidgetItem, QVBoxLayout,
+    QProgressBar, QPushButton, QSizePolicy, QSpinBox, QStackedWidget, QTableWidget, QTableWidgetItem, QVBoxLayout,
     QWidget,
 )
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-import cliente_laboratorio as cl  # noqa: E402
-from envio_lote import (  # noqa: E402
-    PASTA_RELATORIOS, SITUACAO, EmissorLog, EnvioLote, SaidaParaJanela, limpar_fila_interface, listar_midias,
+import cliente_laboratorio as cl
+from envio_lote import (
+    PASTA_RELATORIOS, SITUACAO, EmissorLog, EnvioLote, SaidaParaJanela, excluir_relatorio,
+    exportar_planilha_geral, limpar_fila_interface, listar_midias, salvar_conferencia,
 )
-from gerenciador_armazenamento import (  # noqa: E402
+from laudo import gerar_laudo_pdf
+from gerenciador_armazenamento import (
     limpar_midias_do_dia_anterior,
     verificar_espaco_e_solicitar_remocao,
 )
 
-# ----------------------------------------------------------------- identidade visual
 
 C = {
     "lateral": "#10231B", "lateral_hover": "#183328", "lateral_ativo": "#21453A",
@@ -57,14 +45,14 @@ QMainWindow, QWidget#conteudo {{ background: {C['fundo']}; }}
 QFrame#lateral {{ background: {C['lateral']}; }}
 QFrame#lateral QLabel {{ color: {C['lateral_texto']}; background: transparent; }}
 QLabel#marca {{ color: {C['lateral_texto_forte']}; font-size: 15px; font-weight: 600; }}
-QLabel#marcaSub {{ color: {C['lateral_texto']}; font-size: 11px; }}
+QLabel#marcaSub {{ color: {C['lateral_texto']}; font-size: 12px; }}
 QPushButton#nav {{ color: {C['lateral_texto']}; background: transparent; border: none; border-radius: 8px;
     text-align: left; padding: 10px 12px; font-size: 13px; }}
 QPushButton#nav:hover {{ background: {C['lateral_hover']}; color: {C['lateral_texto_forte']}; }}
 QPushButton#nav:checked {{ background: {C['lateral_ativo']}; color: {C['lateral_texto_forte']}; font-weight: 600; }}
 QFrame#statusServidor {{ background: {C['lateral_hover']}; border-radius: 10px; }}
 QLabel#statusTitulo {{ color: {C['lateral_texto_forte']}; font-weight: 600; }}
-QLabel#statusDetalhe {{ color: {C['lateral_texto']}; font-size: 11px; }}
+QLabel#statusDetalhe {{ color: {C['lateral_texto']}; font-size: 12px; }}
 QPushButton#lateralBotao {{ color: {C['lateral_texto_forte']}; background: transparent; border: 1px solid #2E5446;
     border-radius: 7px; padding: 6px 10px; font-size: 12px; }}
 QPushButton#lateralBotao:hover {{ background: {C['lateral_ativo']}; }}
@@ -102,7 +90,7 @@ QProgressBar {{ border: none; border-radius: 4px; background: {C['fundo']}; max-
 QProgressBar::chunk {{ background: {C['primaria']}; border-radius: 4px; }}
 
 QFrame#destaque {{ background: {C['primaria_clara']}; border: 1px solid #CFE5D8; border-radius: 12px; }}
-QLabel#destaqueRotulo {{ color: {C['primaria_escura']}; font-size: 11px; font-weight: 600; letter-spacing: 0.5px; }}
+QLabel#destaqueRotulo {{ color: {C['primaria_escura']}; font-size: 12px; font-weight: 600; letter-spacing: 0.5px; }}
 QLabel#destaqueNumero {{ color: {C['primaria_escura']}; font-size: 46px; font-weight: 700; }}
 QFrame#mini {{ background: {C['superficie']}; border: 1px solid {C['borda']}; border-radius: 12px; }}
 QLabel#miniNumero {{ font-size: 22px; font-weight: 600; }}
@@ -132,11 +120,23 @@ QScrollBar::handle:vertical {{ background: {C['borda_forte']}; border-radius: 5p
 QScrollBar:horizontal {{ height: 10px; background: transparent; }}
 QScrollBar::handle:horizontal {{ background: {C['borda_forte']}; border-radius: 5px; min-width: 30px; }}
 QScrollBar::add-line, QScrollBar::sub-line {{ width: 0; height: 0; }}
-QLineEdit {{ background: {C['superficie']}; border: 1px solid {C['borda_forte']}; border-radius: 8px; padding: 8px 10px; }}
-QLineEdit:focus {{ border-color: {C['primaria']}; }}
+QLineEdit, QSpinBox {{ background: {C['superficie']}; border: 1px solid {C['borda_forte']}; border-radius: 8px; padding: 8px 10px; }}
+QLineEdit:focus, QSpinBox:focus {{ border: 2px solid {C['primaria']}; padding: 7px 9px; }}
+QLabel#campo {{ color: {C['texto2']}; font-size: 12px; font-weight: 600; }}
+QLabel#sucesso {{ background: {C['primaria_clara']}; border: 1px solid #CFE5D8; border-radius: 8px; padding: 9px 12px;
+    color: {C['primaria_escura']}; font-weight: 600; }}
+QFrame#avisoCaixa {{ background: {C['alerta_fundo']}; border: 1px solid #F6DDB0; border-radius: 8px; }}
+QLabel#avisoTexto {{ color: {C['alerta']}; background: transparent; }}
+QPushButton#perigo {{ color: {C['erro']}; border-color: #F1C6C2; }}
+QPushButton#perigo:hover {{ background: #FDF1F0; }}
+QFrame#conferencia {{ background: {C['superficie']}; border: 1px solid {C['borda']}; border-radius: 12px; }}
+QPushButton:focus {{ border: 2px solid {C['primaria']}; }}
+QPushButton#primario:focus {{ border: 2px solid {C['primaria_escura']}; }}
+QPushButton#nav:focus {{ border: 2px solid #5FB98D; }}
+QPushButton#link:focus, QPushButton#segmento:focus {{ border: 2px solid {C['primaria']}; }}
+QListWidget:focus, QTableWidget:focus {{ border: 1px solid {C['primaria']}; border-radius: 8px; }}
 """
 
-# ícones em traço (24x24), no estilo Lucide
 _ICONES = {
     "microscopio": '<path d="M6 18h8"/><path d="M3 22h18"/><path d="M14 22a7 7 0 1 0 0-14h-1"/><path d="M9 14h2"/>'
                    '<path d="M9 12a2 2 0 0 1-2-2V6h6v4a2 2 0 0 1-2 2Z"/><path d="M12 6V3a1 1 0 0 0-1-1H9a1 1 0 0 0-1 1v3"/>',
@@ -152,6 +152,8 @@ _ICONES = {
     "imagem": '<rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="9" cy="9" r="2"/>'
               '<path d="m21 15-3.09-3.09a2 2 0 0 0-2.82 0L6 21"/>',
     "check": '<path d="M20 6 9 17l-5-5"/>',
+    "lixeira": '<path d="M3 6h18"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6"/>'
+               '<path d="M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/>',
 }
 
 
@@ -185,7 +187,6 @@ def rotulo(texto, nome=None):
 
 
 def largura_segmento(botao):
-    """Largura que cabe o texto em negrito (o botão ativo fica em negrito e não pode cortar)."""
     f = QFont(botao.font())
     f.setBold(True)
     from PySide6.QtGui import QFontMetrics
@@ -196,6 +197,16 @@ def cartao(nome="cartao"):
     f = QFrame()
     f.setObjectName(nome)
     return f
+
+
+def limpar_layout(layout):
+    while layout.count():
+        item = layout.takeAt(0)
+        w = item.widget()
+        if w is not None:
+            w.hide()
+            w.setParent(None)
+            w.deleteLater()
 
 
 def repolir(w):
@@ -214,10 +225,7 @@ def tamanho_legivel(n):
         n /= 1024
 
 
-# ----------------------------------------------------------------- componentes
-
 class CarregadorMiniaturas(QThread):
-    """Lê miniaturas fora da janela (fotos de microscópio são grandes)."""
     pronta = Signal(int, QImage)
 
     def __init__(self, caminhos, lado=220):
@@ -242,7 +250,6 @@ class CarregadorMiniaturas(QThread):
 
 
 class VisualizadorImagem(QGraphicsView):
-    """Imagem com zoom na roda do mouse, arrastar para mover e duplo clique para ajustar."""
 
     def __init__(self, aviso_inicial=""):
         super().__init__()
@@ -288,7 +295,6 @@ class VisualizadorImagem(QGraphicsView):
 
 
 class AreaSoltar(QFrame):
-    """Área tracejada: clique para escolher a pasta ou arraste a pasta aqui."""
     clicada = Signal()
 
     def __init__(self):
@@ -322,7 +328,6 @@ class AreaSoltar(QFrame):
 
 
 class Etapas(QWidget):
-    """Três etapas do envio com indicador: pendente, em andamento, concluída."""
     NOMES = ["Enviando fotos e vídeos para a IA", "Montando o quadrante completo", "Relatório pronto"]
 
     def __init__(self):
@@ -376,12 +381,15 @@ class ItemRelatorio(QWidget):
         h.setContentsMargins(12, 10, 12, 10)
         col = QVBoxLayout()
         col.setSpacing(2)
-        nome = rotulo(Path(rel["pasta_origem"]).name)
+        nome = rotulo(rel.get("amostra") or Path(rel["pasta_origem"]).name)
         nome.setStyleSheet("font-weight: 600; background: transparent;")
+        self.setToolTip(f"Pasta: {rel['pasta_origem']}")
         quando = datetime.fromisoformat(rel["criado_em"]).strftime("%d/%m/%Y · %H:%M")
         n_fotos = sum(1 for e in rel["itens"] if e["tipo"] == "foto")
         n_videos = len(rel["itens"]) - n_fotos
         partes = [quando, f"{n_fotos} foto{'s' if n_fotos != 1 else ''}"]
+        if rel.get("conferencia"):
+            partes.append("conferido")
         if n_videos:
             partes.append(f"{n_videos} vídeo{'s' if n_videos != 1 else ''}")
         data = rotulo(" · ".join(partes), "terciario")
@@ -476,8 +484,6 @@ class DialogoServidor(QDialog):
         v.addWidget(botoes)
 
 
-# ----------------------------------------------------------------- janela
-
 class JanelaLaboratorio(QMainWindow):
     def __init__(self):
         super().__init__()
@@ -489,10 +495,11 @@ class JanelaLaboratorio(QMainWindow):
         self.servidor_ok = False
         self.envio = None
         self.miniaturas = None
-        self._carregadores_antigos = []  # mantidos vivos até terminar: QThread destruído rodando fecha o app
+        self._carregadores_antigos = []
         self.pasta = None
         self.itens_envio = []
         self.relatorios = []
+        self.visiveis = []
         self.relatorio_atual = None
 
         raiz = QWidget()
@@ -511,6 +518,10 @@ class JanelaLaboratorio(QMainWindow):
         self.paginas.addWidget(self._pagina_registro())
         vc.addWidget(self.paginas)
         h.addWidget(conteudo, 1)
+        for botao in self.findChildren(QPushButton):
+            botao.setFocusPolicy(Qt.TabFocus)
+        conteudo.setFocusPolicy(Qt.ClickFocus)
+        QTimer.singleShot(0, conteudo.setFocus)
 
         self.emissor = EmissorLog()
         self.emissor.texto.connect(lambda t: self.log.appendPlainText(f"{datetime.now():%H:%M:%S}  {t}"))
@@ -518,8 +529,8 @@ class JanelaLaboratorio(QMainWindow):
         sys.stderr = SaidaParaJanela(self.emissor, sys.__stderr__)
 
         cl.preparar_pastas()
-        cl.configurar_log()  # mensagens do cliente aparecem em "Registro" e em resultados_recebidos/cliente.log
-        limpar_fila_interface()  # cópias que sobraram se a janela foi fechada no meio de um envio
+        cl.configurar_log()
+        limpar_fila_interface()
         PASTA_RELATORIOS.mkdir(parents=True, exist_ok=True)
         self.url = self.config.value("url", os.getenv("FEKSA_SERVER_URL", ""))
         self.chave = self.config.value("chave", os.getenv("FEKSA_API_KEY", ""))
@@ -541,7 +552,6 @@ class JanelaLaboratorio(QMainWindow):
         self.timer_retencao.start(60 * 60 * 1000)
         QTimer.singleShot(800, self._retencao)
 
-    # ---- barra lateral
     def _lateral(self):
         f = QFrame()
         f.setObjectName("lateral")
@@ -615,7 +625,6 @@ class JanelaLaboratorio(QMainWindow):
         if hasattr(self, "paginas"):
             self.paginas.setCurrentIndex(indice)
 
-    # ---- página: nova análise
     def _pagina_analise(self):
         p = QWidget()
         v = QVBoxLayout(p)
@@ -670,6 +679,10 @@ class JanelaLaboratorio(QMainWindow):
         self.barra = QProgressBar()
         self.barra.setTextVisible(False)
         vpr.addWidget(self.barra)
+        self.lbl_tempo = rotulo("", "terciario")
+        vpr.addWidget(self.lbl_tempo)
+        self.timer_tempo = QTimer(self)
+        self.timer_tempo.timeout.connect(self._atualizar_tempo)
         self.cartao_progresso.setVisible(False)
         esquerda.addWidget(self.cartao_progresso)
         esquerda.addStretch()
@@ -745,9 +758,24 @@ class JanelaLaboratorio(QMainWindow):
         self.lbl_ja_enviada = rotulo("", "terciario")
         self.lbl_ja_enviada.setWordWrap(True)
         v.addWidget(self.lbl_ja_enviada)
+
+        v.addSpacing(6)
+        lbl = rotulo("Código da amostra", "campo")
+        v.addWidget(lbl)
+        self.ed_amostra = QLineEdit()
+        self.ed_amostra.setPlaceholderText("Ex.: Soja talhão 3, repetição 2")
+        self.ed_amostra.setAccessibleName("Código da amostra")
+        lbl.setBuddy(self.ed_amostra)
+        v.addWidget(self.ed_amostra)
+        lbl = rotulo("Observações (opcional)", "campo")
+        v.addWidget(lbl)
+        self.ed_obs = QLineEdit()
+        self.ed_obs.setPlaceholderText("Ex.: coleta de 20/11, solo argiloso")
+        self.ed_obs.setAccessibleName("Observações da amostra")
+        lbl.setBuddy(self.ed_obs)
+        v.addWidget(self.ed_obs)
         return w
 
-    # ---- página: relatórios
     def _pagina_relatorios(self):
         p = QWidget()
         v = QVBoxLayout(p)
@@ -760,11 +788,30 @@ class JanelaLaboratorio(QMainWindow):
         lista_cartao = cartao()
         lista_cartao.setFixedWidth(300)
         vl = QVBoxLayout(lista_cartao)
-        vl.setContentsMargins(8, 10, 8, 8)
+        vl.setContentsMargins(10, 12, 10, 10)
+        vl.setSpacing(8)
+        self.busca = QLineEdit()
+        self.busca.setPlaceholderText("Buscar amostra ou pasta")
+        self.busca.setAccessibleName("Buscar relatórios")
+        self.busca.setClearButtonEnabled(True)
+        self.busca.textChanged.connect(lambda _: self._preencher_lista())
+        vl.addWidget(self.busca)
         self.lista = QListWidget()
         self.lista.setObjectName("relatorios")
+        self.lista.setAccessibleName("Relatórios")
         self.lista.currentRowChanged.connect(self._selecionou_relatorio)
-        vl.addWidget(self.lista)
+        vl.addWidget(self.lista, 1)
+        self.lbl_sem_resultado = rotulo("", "secundario")
+        self.lbl_sem_resultado.setWordWrap(True)
+        self.lbl_sem_resultado.setAlignment(Qt.AlignCenter)
+        self.lbl_sem_resultado.setVisible(False)
+        vl.addWidget(self.lbl_sem_resultado)
+        self.btn_planilha_geral = QPushButton("  Exportar planilha geral")
+        self.btn_planilha_geral.setIcon(icone("planilha", C["texto2"], 16))
+        self.btn_planilha_geral.setToolTip("Todos os relatórios numa planilha, uma linha por amostra")
+        self.btn_planilha_geral.setCursor(Qt.PointingHandCursor)
+        self.btn_planilha_geral.clicked.connect(self._exportar_planilha_geral)
+        vl.addWidget(self.btn_planilha_geral)
         h.addWidget(lista_cartao)
 
         self.pilha_relatorio = QStackedWidget()
@@ -773,12 +820,15 @@ class JanelaLaboratorio(QMainWindow):
         vv.setAlignment(Qt.AlignCenter)
         vv.setSpacing(8)
         vv.addWidget(icone_label("relatorio", C["borda_forte"], 48), 0, Qt.AlignCenter)
-        vv.addWidget(rotulo("Nenhum relatório ainda", "tituloCartao"), 0, Qt.AlignCenter)
-        vv.addWidget(rotulo("Envie uma pasta de fotos para a IA analisar.", "secundario"), 0, Qt.AlignCenter)
-        b = QPushButton("Fazer uma análise")
-        b.setObjectName("link")
-        b.clicked.connect(lambda: self._ir_para(0))
-        vv.addWidget(b, 0, Qt.AlignCenter)
+        self.lbl_vazio_titulo = rotulo("Nenhum relatório ainda", "tituloCartao")
+        vv.addWidget(self.lbl_vazio_titulo, 0, Qt.AlignCenter)
+        self.lbl_vazio_texto = rotulo("Envie uma pasta de fotos para a IA analisar.", "secundario")
+        vv.addWidget(self.lbl_vazio_texto, 0, Qt.AlignCenter)
+        self.btn_vazio = QPushButton("Fazer uma análise")
+        self.btn_vazio.setObjectName("link")
+        self.btn_vazio.setCursor(Qt.PointingHandCursor)
+        self.btn_vazio.clicked.connect(lambda: self.busca.clear() if self.busca.text() else self._ir_para(0))
+        vv.addWidget(self.btn_vazio, 0, Qt.AlignCenter)
         self.pilha_relatorio.addWidget(vazio)
         self.pilha_relatorio.addWidget(self._detalhe_relatorio())
         h.addWidget(self.pilha_relatorio, 1)
@@ -791,32 +841,58 @@ class JanelaLaboratorio(QMainWindow):
         v.setContentsMargins(24, 20, 24, 20)
         v.setSpacing(16)
 
+        self.lbl_sucesso = rotulo("", "sucesso")
+        self.lbl_sucesso.setVisible(False)
+        v.addWidget(self.lbl_sucesso)
+
         topo = QHBoxLayout()
         col = QVBoxLayout()
         col.setSpacing(2)
         self.lbl_rel_titulo = rotulo("", "tituloPagina")
         self.lbl_rel_titulo.setStyleSheet("font-size: 20px;")
+        self.lbl_rel_titulo.setWordWrap(True)
         self.lbl_rel_meta = rotulo("", "secundario")
+        self.lbl_rel_meta.setWordWrap(True)
+        self.lbl_rel_obs = rotulo("", "secundario")
+        self.lbl_rel_obs.setWordWrap(True)
         col.addWidget(self.lbl_rel_titulo)
         col.addWidget(self.lbl_rel_meta)
+        col.addWidget(self.lbl_rel_obs)
         topo.addLayout(col, 1)
-        for texto, ic, alvo in [("Planilha", "planilha", "relatorio.csv"), ("Pasta", "pasta", "")]:
+        v.addLayout(topo)
+        topo = QHBoxLayout()
+        topo.setSpacing(8)
+        acoes = [("Laudo PDF", "relatorio", self._gerar_laudo, "Gera o laudo desta amostra para imprimir ou anexar"),
+                 ("Planilha", "planilha", lambda: self._abrir_do_relatorio("relatorio.csv"), "Abre a planilha deste envio"),
+                 ("Pasta", "pasta", lambda: self._abrir_do_relatorio(""), "Abre a pasta com as imagens deste envio")]
+        for texto, ic, acao, dica in acoes:
             b = QPushButton(f"  {texto}")
             b.setIcon(icone(ic, C["texto2"], 16))
+            b.setToolTip(dica)
             b.setCursor(Qt.PointingHandCursor)
-            b.clicked.connect(lambda _=False, a=alvo: self._abrir_do_relatorio(a))
-            topo.addWidget(b, 0, Qt.AlignTop)
+            b.clicked.connect(acao)
+            topo.addWidget(b)
+        topo.addStretch()
+        excluir = QPushButton("  Excluir")
+        excluir.setIcon(icone("lixeira", C["erro"], 16))
+        excluir.setObjectName("perigo")
+        excluir.setToolTip("Apaga este relatório (as fotos originais não são afetadas)")
+        excluir.setCursor(Qt.PointingHandCursor)
+        excluir.clicked.connect(self._excluir_relatorio)
+        topo.addWidget(excluir)
         v.addLayout(topo)
 
         numeros = QHBoxLayout()
         numeros.setSpacing(12)
         destaque = cartao("destaque")
+        destaque.setMinimumHeight(150)
         vd = QVBoxLayout(destaque)
         vd.setContentsMargins(20, 16, 20, 16)
         vd.setSpacing(2)
         self.lbl_destaque_rotulo = rotulo("NEMATOIDES NO QUADRANTE", "destaqueRotulo")
         vd.addWidget(self.lbl_destaque_rotulo)
         self.lbl_destaque = rotulo("-", "destaqueNumero")
+        self.lbl_destaque.setMinimumHeight(56)
         vd.addWidget(self.lbl_destaque)
         self.chips_classes = QHBoxLayout()
         self.chips_classes.setSpacing(6)
@@ -845,9 +921,48 @@ class JanelaLaboratorio(QMainWindow):
         numeros.addLayout(grade, 4)
         v.addLayout(numeros)
 
-        self.lbl_aviso = rotulo("", "aviso")
+        conferencia = cartao("conferencia")
+        vcf = QVBoxLayout(conferencia)
+        vcf.setContentsMargins(16, 12, 12, 12)
+        vcf.setSpacing(8)
+        topo_c = QHBoxLayout()
+        topo_c.addWidget(rotulo("Conferência do técnico", "tituloCartao"))
+        self.lbl_conf_status = rotulo("", "terciario")
+        topo_c.addWidget(self.lbl_conf_status, 1)
+        vcf.addLayout(topo_c)
+        hc = QHBoxLayout()
+        hc.setSpacing(10)
+        vcf.addLayout(hc)
+        lbl = rotulo("Contagem conferida", "campo")
+        hc.addWidget(lbl)
+        self.spin_conf = QSpinBox()
+        self.spin_conf.setRange(0, 1_000_000)
+        self.spin_conf.setAccessibleName("Contagem conferida pelo técnico")
+        self.spin_conf.setFixedWidth(110)
+        lbl.setBuddy(self.spin_conf)
+        hc.addWidget(self.spin_conf)
+        self.ed_conf_obs = QLineEdit()
+        self.ed_conf_obs.setPlaceholderText("Observação (opcional)")
+        self.ed_conf_obs.setAccessibleName("Observação da conferência")
+        hc.addWidget(self.ed_conf_obs, 1)
+        self.btn_conf = QPushButton("Salvar conferência")
+        self.btn_conf.setCursor(Qt.PointingHandCursor)
+        self.btn_conf.clicked.connect(self._salvar_conferencia)
+        hc.addWidget(self.btn_conf)
+        v.addWidget(conferencia)
+
+        self.caixa_aviso = QFrame()
+        self.caixa_aviso.setObjectName("avisoCaixa")
+        ha = QHBoxLayout(self.caixa_aviso)
+        ha.setContentsMargins(12, 8, 8, 8)
+        self.lbl_aviso = rotulo("", "avisoTexto")
         self.lbl_aviso.setWordWrap(True)
-        v.addWidget(self.lbl_aviso)
+        ha.addWidget(self.lbl_aviso, 1)
+        self.btn_reenviar = QPushButton("Enviar a pasta de novo")
+        self.btn_reenviar.setCursor(Qt.PointingHandCursor)
+        self.btn_reenviar.clicked.connect(self._reenviar)
+        ha.addWidget(self.btn_reenviar, 0, Qt.AlignVCenter)
+        v.addWidget(self.caixa_aviso)
 
         seg = QFrame()
         seg.setObjectName("segmentos")
@@ -900,7 +1015,6 @@ class JanelaLaboratorio(QMainWindow):
         v.addWidget(self.pilha_vista, 1)
         return c
 
-    # ---- página: registro
     def _pagina_registro(self):
         p = QWidget()
         v = QVBoxLayout(p)
@@ -917,7 +1031,6 @@ class JanelaLaboratorio(QMainWindow):
         v.addWidget(c, 1)
         return p
 
-    # ---- servidor
     def _url_base(self):
         url = (self.url or "").strip().rstrip("/")
         if url and "://" not in url:
@@ -977,7 +1090,6 @@ class JanelaLaboratorio(QMainWindow):
         self.lbl_servidor_det.setToolTip(dica)
         self._atualizar_botao()
 
-    # ---- pasta
     def _escolher_pasta(self):
         inicial = str(self.pasta) if self.pasta else ""
         pasta = QFileDialog.getExistingDirectory(self, "Pasta com as fotos do microscópio", inicial)
@@ -1003,6 +1115,8 @@ class JanelaLaboratorio(QMainWindow):
     def _definir_pasta(self, pasta: Path):
         if self.envio is not None:
             return
+        if self.pasta != pasta or not self.ed_amostra.text().strip():
+            self.ed_amostra.setText(pasta.name)
         self.pasta = pasta
         self.config.setValue("pasta", str(pasta))
         fotos, videos = listar_midias(pasta)
@@ -1010,10 +1124,7 @@ class JanelaLaboratorio(QMainWindow):
         largura = 290
         self.lbl_caminho.setText(self.lbl_caminho.fontMetrics().elidedText(str(pasta.parent), Qt.ElideMiddle, largura))
         self.lbl_caminho.setToolTip(str(pasta))
-        while self.chips.count():
-            item = self.chips.takeAt(0)
-            if item.widget():
-                item.widget().deleteLater()
+        limpar_layout(self.chips)
         tamanho = sum(p.stat().st_size for p in fotos + videos)
         for texto in [f"{len(fotos)} foto{'s' if len(fotos) != 1 else ''}",
                       f"{len(videos)} vídeo{'s' if len(videos) != 1 else ''}", tamanho_legivel(tamanho)]:
@@ -1031,13 +1142,12 @@ class JanelaLaboratorio(QMainWindow):
         self._atualizar_botao()
 
     def _aposentar_carregador(self):
-        """Para o carregador de miniaturas atual sem esperar: ler um TIFF grande pode levar vários segundos."""
         antigo = self.miniaturas
         self.miniaturas = None
         if antigo is None:
             return
         try:
-            antigo.pronta.disconnect()  # miniaturas atrasadas da pasta anterior não entram na lista nova
+            antigo.pronta.disconnect()
         except (RuntimeError, TypeError):
             pass
         antigo.parar()
@@ -1085,7 +1195,6 @@ class JanelaLaboratorio(QMainWindow):
             self.btn_analisar.setText("  Analisar pasta")
             self.btn_analisar.setToolTip("")
 
-    # ---- envio
     def _enviar(self):
         if not self.servidor_ok:
             QMessageBox.warning(self, "Servidor indisponível",
@@ -1093,7 +1202,9 @@ class JanelaLaboratorio(QMainWindow):
                                 "Use 'Configurar servidor' na barra lateral para conferir o endereço e a chave.")
             return
         self.itens_envio = []
-        self.envio = EnvioLote(self.pasta)
+        self._inicio_envio = time.monotonic()
+        self._feitos, self._total = 0, 0
+        self.envio = EnvioLote(self.pasta, self.ed_amostra.text(), self.ed_obs.text())
         self.envio.progresso.connect(self._progresso)
         self.envio.item.connect(self._item_enviado)
         self.envio.concluido.connect(self._envio_concluido)
@@ -1108,8 +1219,24 @@ class JanelaLaboratorio(QMainWindow):
         self.lbl_direita_det.setText("")
         self.vis_envio.mostrar(None, "Aguardando a primeira foto voltar da IA...")
         self.pilha_direita.setCurrentIndex(2)
+        self.lbl_tempo.setText("")
+        self.timer_tempo.start(1000)
         self.envio.start()
         self._atualizar_botao()
+
+    @staticmethod
+    def _mmss(segundos):
+        segundos = int(segundos)
+        return f"{segundos // 60}:{segundos % 60:02d}"
+
+    def _atualizar_tempo(self):
+        decorrido = time.monotonic() - self._inicio_envio
+        texto = f"{self._mmss(decorrido)} decorridos"
+        if 0 < self._feitos < self._total:
+            restante = decorrido / self._feitos * (self._total - self._feitos)
+            if restante >= 1:
+                texto += f"  ·  cerca de {self._mmss(restante)} restantes"
+        self.lbl_tempo.setText(texto)
 
     def _cancelar(self):
         if self.envio:
@@ -1120,10 +1247,11 @@ class JanelaLaboratorio(QMainWindow):
     def _progresso(self, feitos, total, texto):
         self.barra.setRange(0, total)
         self.barra.setValue(feitos)
+        self._feitos, self._total = feitos, total
+        self._atualizar_tempo()
         if texto == "Concluído":
             self.etapas.definir(3)
         elif texto.startswith("Montando") or self._quadrante_iniciado:
-            # depois do quadrante ainda podem vir os vídeos: a etapa não volta para trás
             self._quadrante_iniciado = True
             self.etapas.definir(1, texto)
         else:
@@ -1142,12 +1270,19 @@ class JanelaLaboratorio(QMainWindow):
 
     def _envio_concluido(self, caminho):
         rel = json.loads(Path(caminho).read_text(encoding="utf-8"))
+        self.busca.clear()
         self._carregar_relatorios(selecionar=rel["lote"])
         self._ir_para(1)
-        if rel.get("aviso"):
-            QMessageBox.warning(self, "Envio com aviso", rel["aviso"])
+        duracao = self._mmss(time.monotonic() - self._inicio_envio)
+        q = rel.get("quadrante") or {}
+        if not rel.get("aviso"):
+            resumo = (f"{q['contagem_detectada']} nematoides no quadrante" if q
+                      else f"{sum(1 for e in rel['itens'] if e['status'] == 'ok')} arquivo(s) analisado(s)")
+            self.lbl_sucesso.setText(f"Análise concluída em {duracao}: {resumo}.")
+            self.lbl_sucesso.setVisible(True)
 
     def _fim_envio(self):
+        self.timer_tempo.stop()
         self.envio = None
         self.cartao_progresso.setVisible(False)
         self.btn_parar.setText("Parar")
@@ -1155,7 +1290,6 @@ class JanelaLaboratorio(QMainWindow):
             self._definir_pasta(self.pasta)
         self._atualizar_botao()
 
-    # ---- relatórios
     def _ler_relatorios(self):
         lista = []
         for arq in PASTA_RELATORIOS.glob("*/relatorio.json"):
@@ -1169,41 +1303,72 @@ class JanelaLaboratorio(QMainWindow):
 
     def _carregar_relatorios(self, selecionar=None):
         self.relatorios = self._ler_relatorios()
+        self.btn_planilha_geral.setEnabled(bool(self.relatorios))
+        self._preencher_lista(selecionar)
+
+    def _preencher_lista(self, selecionar=None):
+        termo = self.busca.text().strip().lower()
+        if selecionar is None and self.relatorio_atual:
+            selecionar = self.relatorio_atual["lote"]
+        self.visiveis = [
+            r for r in self.relatorios
+            if not termo or termo in " ".join([r.get("amostra", ""), r["pasta_origem"], r.get("observacoes", "")]).lower()
+        ]
         self.lista.blockSignals(True)
         self.lista.clear()
         alvo = 0
-        for i, r in enumerate(self.relatorios):
-            w = ItemRelatorio(r)
+        for i, r in enumerate(self.visiveis):
             item = QListWidgetItem()
             item.setSizeHint(QSize(0, 62))
             self.lista.addItem(item)
-            self.lista.setItemWidget(item, w)
+            self.lista.setItemWidget(item, ItemRelatorio(r))
             if r["lote"] == selecionar:
                 alvo = i
         self.lista.blockSignals(False)
-        self.pilha_relatorio.setCurrentIndex(1 if self.relatorios else 0)
-        if self.relatorios:
+        sem_resultado = bool(self.relatorios) and not self.visiveis
+        self.lista.setVisible(not sem_resultado)
+        self.lbl_sem_resultado.setVisible(sem_resultado)
+        self.lbl_sem_resultado.setText(f"Nenhum relatório com \"{self.busca.text().strip()}\".\n"
+                                       "Busque por outra parte do nome da amostra ou da pasta.")
+        self.pilha_relatorio.setCurrentIndex(1 if self.visiveis else 0)
+        if sem_resultado:
+            self.lbl_vazio_titulo.setText("Nenhum relatório corresponde à busca")
+            self.lbl_vazio_texto.setText(f"{len(self.relatorios)} relatório(s) salvos, nenhum com esse termo.")
+            self.btn_vazio.setText("Limpar busca")
+        else:
+            self.lbl_vazio_titulo.setText("Nenhum relatório ainda")
+            self.lbl_vazio_texto.setText("Envie uma pasta de fotos para a IA analisar.")
+            self.btn_vazio.setText("Fazer uma análise")
+        if self.visiveis:
             self.lista.setCurrentRow(alvo)
             self._selecionou_relatorio(alvo)
+        else:
+            self.relatorio_atual = None
 
     def _selecionou_relatorio(self, linha):
-        if not (0 <= linha < len(self.relatorios)):
+        if not (0 <= linha < len(self.visiveis)):
             return
-        r = self.relatorio_atual = self.relatorios[linha]
+        anterior = self.relatorio_atual
+        r = self.relatorio_atual = self.visiveis[linha]
+        if anterior is not None and anterior["lote"] != r["lote"]:
+            self.lbl_sucesso.setVisible(False)
         q = r.get("quadrante") or {}
         itens = r["itens"]
         fotos = [e for e in itens if e["tipo"] == "foto"]
         videos = [e for e in itens if e["tipo"] == "video"]
         erros = [e for e in itens if e["status"] != "ok"]
 
-        self.lbl_rel_titulo.setText(Path(r["pasta_origem"]).name)
-        meta = [datetime.fromisoformat(r["criado_em"]).strftime("%d/%m/%Y às %H:%M"),
+        self.lbl_rel_titulo.setText(r.get("amostra") or Path(r["pasta_origem"]).name)
+        meta = [f"Pasta {Path(r['pasta_origem']).name}",
+                datetime.fromisoformat(r["criado_em"]).strftime("%d/%m/%Y às %H:%M"),
                 f"{len(fotos)} foto{'s' if len(fotos) != 1 else ''}"]
         if videos:
             meta.append(f"{len(videos)} vídeo{'s' if len(videos) != 1 else ''}")
         if r.get("confianca_minima") is not None:
             meta.append(f"confiança mínima {r['confianca_minima']:.2f}".replace(".", ","))
         self.lbl_rel_meta.setText("  ·  ".join(meta))
+        self.lbl_rel_obs.setText(f"Observações: {r['observacoes']}" if r.get("observacoes") else "")
+        self.lbl_rel_obs.setVisible(bool(r.get("observacoes")))
 
         soma_videos = sum(e.get("contagem_detectada") or 0 for e in videos if e["status"] == "ok")
         if q:
@@ -1218,10 +1383,7 @@ class JanelaLaboratorio(QMainWindow):
             self.lbl_destaque_rotulo.setText("NEMATOIDES NO QUADRANTE")
             self.lbl_destaque.setText("-")
             por_classe = {}
-        while self.chips_classes.count():
-            it = self.chips_classes.takeAt(0)
-            if it.widget():
-                it.widget().deleteLater()
+        limpar_layout(self.chips_classes)
         for classe, n in sorted(por_classe.items(), key=lambda kv: -kv[1]):
             if n:
                 self.chips_classes.addWidget(rotulo(f"{classe}  {n}", "chipClasse"))
@@ -1240,7 +1402,25 @@ class JanelaLaboratorio(QMainWindow):
             avisos.append("Sem sobreposição com as outras (aparecem separadas, embaixo do quadrante): "
                           + ", ".join(q["fotos_fora_do_quadrante"]))
         self.lbl_aviso.setText("\n".join(avisos))
-        self.lbl_aviso.setVisible(bool(avisos))
+        self.caixa_aviso.setVisible(bool(avisos))
+        interrompido = any(e["status"] in ("rede", "configuracao") for e in itens) or \
+            (r.get("aviso") or "").startswith("Envio cancelado")
+        self.btn_reenviar.setVisible(interrompido)
+
+        conf = r.get("conferencia")
+        ia = q.get("contagem_detectada") if q else (soma_videos if videos else None)
+        if conf:
+            em = datetime.fromisoformat(conf["em"]).strftime("%d/%m às %H:%M")
+            dif = f", diferença {conf['contagem'] - ia:+d} em relação à IA" if ia is not None else ""
+            self.lbl_conf_status.setText(f"Conferida em {em}: {conf['contagem']} nematoides{dif}.")
+            self.spin_conf.setValue(conf["contagem"])
+            self.ed_conf_obs.setText(conf.get("observacao", ""))
+            self.btn_conf.setText("Atualizar conferência")
+        else:
+            self.lbl_conf_status.setText("Ainda não conferida. Registre a contagem feita no microscópio.")
+            self.spin_conf.setValue(ia or 0)
+            self.ed_conf_obs.clear()
+            self.btn_conf.setText("Salvar conferência")
 
         self.vis_quadrante.mostrar(r["_pasta"] / q["imagem_local"] if q.get("imagem_local") else None,
                                    "Este envio não tem quadrante montado.")
@@ -1282,6 +1462,94 @@ class JanelaLaboratorio(QMainWindow):
         self.vis_foto.mostrar(caminho if caminho and caminho.exists() else None,
                               e.get("mensagem") or "Sem imagem marcada para este arquivo.")
 
+    def _documentos(self):
+        return Path(QStandardPaths.writableLocation(QStandardPaths.DocumentsLocation) or Path.home())
+
+    @staticmethod
+    def _nome_arquivo(texto):
+        return "".join(c if c.isalnum() or c in " -_." else "_" for c in texto).strip()[:60] or "amostra"
+
+    def _gerar_laudo(self):
+        r = self.relatorio_atual
+        if not r:
+            return
+        amostra = r.get("amostra") or Path(r["pasta_origem"]).name
+        sugestao = self._documentos() / f"Laudo {self._nome_arquivo(amostra)} {r['criado_em'][:10]}.pdf"
+        destino, _ = QFileDialog.getSaveFileName(self, "Salvar laudo", str(sugestao), "PDF (*.pdf)")
+        if not destino:
+            return
+        try:
+            gerar_laudo_pdf({k: v for k, v in r.items() if not k.startswith("_")}, r["_pasta"], Path(destino))
+        except Exception as erro:
+            QMessageBox.warning(self, "Laudo não gerado", f"Não foi possível gerar o laudo: {erro}")
+            return
+        QDesktopServices.openUrl(QUrl.fromLocalFile(destino))
+
+    def _exportar_planilha_geral(self):
+        if not self.relatorios:
+            return
+        sugestao = self._documentos() / f"Relatórios nematoides {datetime.now():%Y-%m-%d}.csv"
+        destino, _ = QFileDialog.getSaveFileName(self, "Exportar planilha geral", str(sugestao), "Planilha CSV (*.csv)")
+        if not destino:
+            return
+        try:
+            exportar_planilha_geral(self.relatorios, Path(destino))
+        except OSError as erro:
+            QMessageBox.warning(self, "Planilha não exportada",
+                                f"Não foi possível salvar (o arquivo está aberto no Excel?): {erro}")
+            return
+        QDesktopServices.openUrl(QUrl.fromLocalFile(destino))
+
+    def _salvar_conferencia(self):
+        r = self.relatorio_atual
+        if not r:
+            return
+        try:
+            salvar_conferencia(r["_pasta"], self.spin_conf.value(), self.ed_conf_obs.text())
+        except OSError as erro:
+            QMessageBox.warning(self, "Conferência não salva",
+                                f"Não foi possível salvar (a planilha do relatório está aberta?): {erro}")
+            return
+        self._carregar_relatorios(selecionar=r["lote"])
+
+    def _excluir_relatorio(self):
+        r = self.relatorio_atual
+        if not r:
+            return
+        amostra = r.get("amostra") or Path(r["pasta_origem"]).name
+        caixa = QMessageBox(self)
+        caixa.setIcon(QMessageBox.Warning)
+        caixa.setWindowTitle("Excluir relatório")
+        caixa.setText(f"Excluir o relatório da amostra \"{amostra}\"?")
+        caixa.setInformativeText("O quadrante, as fotos marcadas, a planilha e a conferência deste envio serão "
+                                 "apagados e não dá para desfazer. As fotos originais da pasta não são afetadas.")
+        excluir = caixa.addButton("Excluir relatório", QMessageBox.DestructiveRole)
+        caixa.addButton("Manter", QMessageBox.RejectRole)
+        caixa.exec()
+        if caixa.clickedButton() is not excluir:
+            return
+        try:
+            excluir_relatorio(r["_pasta"])
+        except (OSError, ValueError) as erro:
+            QMessageBox.warning(self, "Relatório não excluído", str(erro))
+            return
+        self.relatorio_atual = None
+        self._carregar_relatorios()
+
+    def _reenviar(self):
+        r = self.relatorio_atual
+        if not r:
+            return
+        pasta = Path(r["pasta_origem"])
+        if not pasta.is_dir():
+            QMessageBox.information(self, "Pasta não encontrada",
+                                    f"A pasta {pasta} não existe mais neste computador.")
+            return
+        self._definir_pasta(pasta)
+        self.ed_amostra.setText(r.get("amostra") or pasta.name)
+        self.ed_obs.setText(r.get("observacoes", ""))
+        self._ir_para(0)
+
     def _abrir_do_relatorio(self, nome):
         if not self.relatorio_atual:
             return
@@ -1289,7 +1557,6 @@ class JanelaLaboratorio(QMainWindow):
         if alvo.exists():
             QDesktopServices.openUrl(QUrl.fromLocalFile(str(alvo)))
 
-    # ---- retenção (mesmas regras do cliente)
     def _retencao(self):
         hoje = datetime.now().date()
         try:
@@ -1323,7 +1590,7 @@ class JanelaLaboratorio(QMainWindow):
                 e.ignore()
                 return
             sys.stdout, sys.stderr = sys.__stdout__, sys.__stderr__
-            os._exit(0)  # o envio em curso não pode ser interrompido de forma limpa
+            os._exit(0)
         self._aposentar_carregador()
         for carregador in list(self._carregadores_antigos):
             carregador.wait(10000)
@@ -1334,7 +1601,7 @@ class JanelaLaboratorio(QMainWindow):
 def main():
     app = QApplication(sys.argv)
     app.setStyle("Fusion")
-    try:  # visual feito para tema claro; evita texto escuro em fundo escuro no Windows em modo escuro
+    try:
         app.styleHints().setColorScheme(Qt.ColorScheme.Light)
     except AttributeError:
         pass
