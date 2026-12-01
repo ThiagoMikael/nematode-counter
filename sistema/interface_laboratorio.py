@@ -1611,6 +1611,9 @@ def main():
     app.setStyleSheet(ESTILO)
     janela = JanelaLaboratorio()
     janela.show()
+    if os.getenv("CONTADOR_SAIR_APOS_ABRIR"):
+        # Usado no build: confere que o executável abre a janela e fecha sem erro.
+        QTimer.singleShot(3000, janela.close)
     sys.exit(app.exec())
 
 

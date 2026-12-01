@@ -1,0 +1,15 @@
+Contador de Nematoides - computador do laboratorio
+
+1. Descompacte esta pasta em qualquer lugar (Area de Trabalho ou Documentos).
+2. Abra ContadorNematoides.exe.
+   Se o Windows mostrar "O Windows protegeu o computador", clique em
+   "Mais informacoes" e depois em "Executar assim mesmo".
+3. Na primeira vez, clique em "Configurar servidor" (barra lateral, embaixo) e preencha
+   o endereco do servidor (ex: http://192.168.1.50:8000) e a chave combinada com o grupo.
+   A bolinha fica verde quando o servidor e a IA estao prontos.
+4. Em "Nova analise", escolha a pasta das fotos e clique em "Analisar pasta".
+
+Os relatorios ficam na pasta "dados", ao lado do ContadorNematoides.exe. Se essa pasta
+nao puder ser criada (pasta protegida), ficam em Documentos\Contador de Nematoides.
+
+Nao precisa instalar Python. A IA roda no servidor, nao neste computador.

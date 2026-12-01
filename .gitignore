@@ -17,3 +17,6 @@ sistema/armazenamento_feksa/
 *.mp4
 *.avi
 *.mov
+venv_build/
+build/
+dist/
