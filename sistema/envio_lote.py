@@ -10,6 +10,7 @@ from pathlib import Path
 from PySide6.QtCore import QObject, QThread, Signal
 
 import cliente_laboratorio as cl
+from laudo import separar_contagem
 from gerenciador_armazenamento import apagar_arquivo
 
 PASTA_RELATORIOS = cl.PASTA_RESULTADOS / "relatorios"
@@ -223,11 +224,6 @@ def salvar_relatorio(pasta: Path, relatorio: dict) -> Path:
     caminho = pasta / "relatorio.json"
     caminho.write_text(json.dumps(relatorio, ensure_ascii=False, indent=2), encoding="utf-8")
 
-    classes = []
-    for fonte in [relatorio.get("quadrante") or {}] + relatorio["itens"]:
-        for c in fonte.get("contagem_por_classe", {}) or {}:
-            if c not in classes:
-                classes.append(c)
     with (pasta / "relatorio.csv").open("w", newline="", encoding="utf-8-sig") as f:
         w = csv.writer(f, delimiter=";")
         w.writerow(["Amostra", relatorio.get("amostra") or Path(relatorio["pasta_origem"]).name])
@@ -236,21 +232,22 @@ def salvar_relatorio(pasta: Path, relatorio: dict) -> Path:
         if relatorio.get("observacoes"):
             w.writerow(["Observacoes", relatorio["observacoes"]])
         w.writerow([])
-        w.writerow(["Arquivo", "Tipo", "Situacao", "Total"] + classes)
+        w.writerow(["Arquivo", "Tipo", "Situacao", "Nematoides", "Ovos"])
         for e in relatorio["itens"]:
-            pc = e.get("contagem_por_classe") or {}
+            ok = e["status"] == "ok"
+            nem, ovos = separar_contagem(e.get("contagem_por_classe"))
             w.writerow([e["arquivo"], e["tipo"], SITUACAO.get(e["status"], e["status"]),
-                        e.get("contagem_detectada") if e.get("contagem_detectada") is not None else ""]
-                       + [pc.get(c, 0) for c in classes])
+                        nem if ok else "", ovos if ok else ""])
         q = relatorio.get("quadrante")
         if q:
             w.writerow([])
-            w.writerow(["SOMA DAS FOTOS (com repeticoes nas bordas)", "", "", q.get("soma_das_fotos", "")])
-            w.writerow(["QUADRANTE COMPLETO (sem repeticoes)", "", "", q.get("contagem_detectada", "")]
-                       + [q.get("contagem_por_classe", {}).get(c, 0) for c in classes])
+            w.writerow(["QUADRANTE COMPLETO (sem repeticoes)", "", ""]
+                       + list(separar_contagem(q.get("contagem_por_classe"))))
+            w.writerow(["Deteccoes somando as fotos (com repeticoes nas bordas)", "", "", q.get("soma_das_fotos", "")])
+            w.writerow(["Repeticoes removidas", "", "", q.get("repetidas_removidas", "")])
         conf = relatorio.get("conferencia")
         if conf:
-            w.writerow(["CONTAGEM CONFERIDA PELO TECNICO", "", conf.get("em", "").replace("T", " "),
+            w.writerow(["NEMATOIDES CONFERIDOS PELO TECNICO", "", conf.get("em", "").replace("T", " "),
                         conf.get("contagem", "")])
             if conf.get("observacao"):
                 w.writerow(["Observacao da conferencia", conf["observacao"]])
@@ -290,24 +287,19 @@ def excluir_relatorio(pasta: Path):
 
 
 def exportar_planilha_geral(relatorios: list[dict], destino: Path) -> Path:
-    classes = []
-    for r in relatorios:
-        for c in ((r.get("quadrante") or {}).get("contagem_por_classe") or {}):
-            if c not in classes:
-                classes.append(c)
     with Path(destino).open("w", newline="", encoding="utf-8-sig") as f:
         w = csv.writer(f, delimiter=";")
-        w.writerow(["Amostra", "Data", "Pasta", "Fotos", "Fotos encaixadas", "Nematoides no quadrante (IA)"]
-                   + [f"IA - {c}" for c in classes]
-                   + ["Contagem conferida", "Diferenca (conferida - IA)", "Nematoides nos videos",
-                      "Arquivos com erro", "Observacoes", "Aviso"])
+        w.writerow(["Amostra", "Data", "Pasta", "Fotos", "Fotos encaixadas", "Nematoides (IA)", "Ovos (IA)",
+                    "Nematoides conferidos", "Diferenca (conferida - IA)", "Nematoides nos videos",
+                    "Ovos nos videos", "Arquivos com erro", "Observacoes", "Aviso"])
         for r in relatorios:
             q = r.get("quadrante") or {}
             itens = r.get("itens", [])
             fotos = [e for e in itens if e["tipo"] == "foto"]
             videos = [e for e in itens if e["tipo"] == "video" and e["status"] == "ok"]
-            ia = q.get("contagem_detectada")
+            ia, ovos = separar_contagem(q.get("contagem_por_classe")) if q else (None, None)
             conf = (r.get("conferencia") or {}).get("contagem")
+            nv = [separar_contagem(e.get("contagem_por_classe")) for e in videos]
             w.writerow([
                 r.get("amostra") or Path(r["pasta_origem"]).name,
                 r["criado_em"].replace("T", " "),
@@ -315,10 +307,11 @@ def exportar_planilha_geral(relatorios: list[dict], destino: Path) -> Path:
                 len(fotos),
                 q.get("fotos_encaixadas", ""),
                 "" if ia is None else ia,
-            ] + [(q.get("contagem_por_classe") or {}).get(c, 0) if q else "" for c in classes] + [
+                "" if ovos is None else ovos,
                 "" if conf is None else conf,
                 "" if conf is None or ia is None else conf - ia,
-                sum(e.get("contagem_detectada") or 0 for e in videos) if videos else "",
+                sum(a for a, _ in nv) if videos else "",
+                sum(b for _, b in nv) if videos else "",
                 sum(1 for e in itens if e["status"] != "ok"),
                 r.get("observacoes", ""),
                 r.get("aviso", ""),

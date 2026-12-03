@@ -1058,7 +1058,7 @@ class TestRelatoriosDoLaboratorio(unittest.TestCase):
                 rel = envio_lote.ler_relatorio(pasta)
                 self.assertEqual(rel["conferencia"]["contagem"], 7)
                 self.assertNotIn("_pasta", json.loads((pasta / "relatorio.json").read_text(encoding="utf-8")))
-                self.assertIn("CONTAGEM CONFERIDA", (pasta / "relatorio.csv").read_text(encoding="utf-8-sig"))
+                self.assertIn("NEMATOIDES CONFERIDOS", (pasta / "relatorio.csv").read_text(encoding="utf-8-sig"))
                 envio_lote.salvar_conferencia(pasta, 8)
                 self.assertEqual(envio_lote.ler_relatorio(pasta)["conferencia"]["contagem"], 8)
 
@@ -1079,10 +1079,12 @@ class TestRelatoriosDoLaboratorio(unittest.TestCase):
             with destino.open(encoding="utf-8-sig") as f:
                 linhas = list(_csv.DictReader(f, delimiter=";"))
             self.assertEqual([l["Amostra"] for l in linhas], ["Soja T3", "Milho T1"])
-            self.assertEqual(linhas[0]["Contagem conferida"], "7")
-            self.assertEqual(linhas[0]["Diferenca (conferida - IA)"], "1")
-            self.assertEqual(linhas[1]["Contagem conferida"], "")
-            self.assertEqual(linhas[0]["IA - J2"], "5")
+            # A conferência compara com os nematoides; os ovos ficam em coluna separada.
+            self.assertEqual(linhas[0]["Nematoides conferidos"], "7")
+            self.assertEqual(linhas[0]["Diferenca (conferida - IA)"], "2")
+            self.assertEqual(linhas[1]["Nematoides conferidos"], "")
+            self.assertEqual(linhas[0]["Nematoides (IA)"], "5")
+            self.assertEqual(linhas[0]["Ovos (IA)"], "1")
             self.assertEqual(linhas[0]["Arquivos com erro"], "1")
 
     def test_excluir_so_apaga_dentro_da_pasta_de_relatorios(self):
@@ -1124,7 +1126,7 @@ class TestRelatoriosDoLaboratorio(unittest.TestCase):
             doc.load(str(destino))
             self.assertGreaterEqual(doc.pageCount(), 1)
             texto = doc.getAllText(0).text()
-            for esperado in ("Soja T3", "Conferência do técnico", "diferença de +1", "b.jpg"):
+            for esperado in ("Soja T3", "Conferência do técnico", "nematoides", "ovos", "diferença de +2", "b.jpg"):
                 self.assertIn(esperado, texto)
 
 
