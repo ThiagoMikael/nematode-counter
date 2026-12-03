@@ -13,7 +13,8 @@ from PySide6.QtWidgets import (
     QAbstractItemView, QApplication, QButtonGroup, QDialog, QDialogButtonBox, QFileDialog, QFormLayout,
     QFrame, QGraphicsPixmapItem, QGraphicsScene, QGraphicsView, QGridLayout, QHBoxLayout, QHeaderView,
     QLabel, QLineEdit, QListView, QListWidget, QListWidgetItem, QMainWindow, QMessageBox, QPlainTextEdit,
-    QProgressBar, QPushButton, QSizePolicy, QSpinBox, QStackedWidget, QTableWidget, QTableWidgetItem, QVBoxLayout,
+    QProgressBar, QPushButton, QScrollArea, QSizePolicy, QSpinBox, QStackedWidget, QTableWidget, QTableWidgetItem,
+    QVBoxLayout,
     QWidget,
 )
 
@@ -23,7 +24,7 @@ from envio_lote import (
     PASTA_RELATORIOS, SITUACAO, EmissorLog, EnvioLote, SaidaParaJanela, excluir_relatorio,
     exportar_planilha_geral, limpar_fila_interface, listar_midias, salvar_conferencia,
 )
-from laudo import gerar_laudo_pdf
+from laudo import gerar_laudo_pdf, separar_contagem
 from gerenciador_armazenamento import (
     limpar_midias_do_dia_anterior,
     verificar_espaco_e_solicitar_remocao,
@@ -214,10 +215,6 @@ def repolir(w):
     w.style().polish(w)
 
 
-def texto_por_classe(por_classe):
-    return ", ".join(f"{c}: {n}" for c, n in (por_classe or {}).items() if n) or "-"
-
-
 def tamanho_legivel(n):
     for unidade in ("B", "KB", "MB", "GB"):
         if n < 1024 or unidade == "GB":
@@ -402,8 +399,9 @@ class ItemRelatorio(QWidget):
             badge = rotulo("!", "badgeAlerta")
             badge.setToolTip(rel["aviso"])
         else:
-            badge = rotulo(str(q.get("contagem_detectada", "-")), "badge")
-            badge.setToolTip("nematoides no quadrante")
+            nem, ovos = separar_contagem(q.get("contagem_por_classe")) if q else ("-", "-")
+            badge = rotulo(str(nem), "badge")
+            badge.setToolTip(f"{nem} nematoides e {ovos} ovos no quadrante")
         h.addWidget(badge, 0, Qt.AlignVCenter)
 
 
@@ -417,7 +415,7 @@ def cabecalho_pagina(titulo, subtitulo):
 
 def nova_tabela():
     t = QTableWidget(0, 5)
-    t.setHorizontalHeaderLabels(["Arquivo", "Tipo", "Total", "Por classe", "Situação"])
+    t.setHorizontalHeaderLabels(["Arquivo", "Tipo", "Nematoides", "Ovos", "Situação"])
     t.verticalHeader().setVisible(False)
     t.setShowGrid(False)
     t.setSelectionBehavior(QAbstractItemView.SelectRows)
@@ -427,7 +425,7 @@ def nova_tabela():
     h = t.horizontalHeader()
     h.setDefaultAlignment(Qt.AlignLeft | Qt.AlignVCenter)
     for col, modo in enumerate([QHeaderView.Stretch, QHeaderView.ResizeToContents, QHeaderView.ResizeToContents,
-                                QHeaderView.Stretch, QHeaderView.ResizeToContents]):
+                                QHeaderView.ResizeToContents, QHeaderView.ResizeToContents]):
         h.setSectionResizeMode(col, modo)
     return t
 
@@ -435,13 +433,14 @@ def nova_tabela():
 def adicionar_linha(tabela, e):
     linha = tabela.rowCount()
     tabela.insertRow(linha)
-    total = e.get("contagem_detectada")
-    valores = [e["arquivo"], "Vídeo" if e["tipo"] == "video" else "Foto", "" if total is None else total,
-               texto_por_classe(e.get("contagem_por_classe")), SITUACAO.get(e["status"], e["status"])]
+    ok = e["status"] == "ok"
+    nem, ovos = separar_contagem(e.get("contagem_por_classe"))
+    valores = [e["arquivo"], "Vídeo" if e["tipo"] == "video" else "Foto", nem if ok else "", ovos if ok else "",
+               SITUACAO.get(e["status"], e["status"])]
     for col, val in enumerate(valores):
         item = QTableWidgetItem()
         item.setData(Qt.DisplayRole, val)
-        if col == 2:
+        if col in (2, 3):
             item.setFont(QFont(item.font().family(), -1, QFont.DemiBold))
         if col == 4:
             cor = C["primaria"] if e["status"] == "ok" else C["erro"]
@@ -632,7 +631,7 @@ class JanelaLaboratorio(QMainWindow):
         v.setSpacing(22)
         v.addLayout(cabecalho_pagina(
             "Nova análise",
-            "Escolha a pasta com as fotos do quadrante. A IA conta os nematoides e monta o quadrante completo.",
+            "Escolha a pasta com as fotos do quadrante. A IA conta os nematoides e os ovos e monta o quadrante completo.",
         ))
         h = QHBoxLayout()
         h.setSpacing(20)
@@ -830,7 +829,13 @@ class JanelaLaboratorio(QMainWindow):
         self.btn_vazio.clicked.connect(lambda: self.busca.clear() if self.busca.text() else self._ir_para(0))
         vv.addWidget(self.btn_vazio, 0, Qt.AlignCenter)
         self.pilha_relatorio.addWidget(vazio)
-        self.pilha_relatorio.addWidget(self._detalhe_relatorio())
+        # Em telas baixas (notebooks), o detalhe rola em vez de espremer os cartões uns sobre os outros.
+        rolagem = QScrollArea()
+        rolagem.setWidgetResizable(True)
+        rolagem.setFrameShape(QFrame.NoFrame)
+        rolagem.setStyleSheet("QScrollArea { background: transparent; }")
+        rolagem.setWidget(self._detalhe_relatorio())
+        self.pilha_relatorio.addWidget(rolagem)
         h.addWidget(self.pilha_relatorio, 1)
         v.addLayout(h, 1)
         return p
@@ -885,29 +890,37 @@ class JanelaLaboratorio(QMainWindow):
         numeros = QHBoxLayout()
         numeros.setSpacing(12)
         destaque = cartao("destaque")
-        destaque.setMinimumHeight(150)
+        destaque.setMinimumHeight(168)
         vd = QVBoxLayout(destaque)
         vd.setContentsMargins(20, 16, 20, 16)
         vd.setSpacing(2)
-        self.lbl_destaque_rotulo = rotulo("NEMATOIDES NO QUADRANTE", "destaqueRotulo")
+        colunas = QHBoxLayout()
+        colunas.setSpacing(28)
+        for titulo, atributo in (("NEMATOIDES", "lbl_destaque"), ("OVOS", "lbl_destaque_ovos")):
+            col = QVBoxLayout()
+            col.setSpacing(0)
+            col.addWidget(rotulo(titulo, "destaqueRotulo"))
+            numero = rotulo("-", "destaqueNumero")
+            numero.setMinimumHeight(56)
+            col.addWidget(numero)
+            setattr(self, atributo, numero)
+            colunas.addLayout(col)
+        colunas.addStretch()
+        vd.addLayout(colunas)
+        self.lbl_destaque_rotulo = rotulo("no quadrante, sem repetições", "terciario")
         vd.addWidget(self.lbl_destaque_rotulo)
-        self.lbl_destaque = rotulo("-", "destaqueNumero")
-        self.lbl_destaque.setMinimumHeight(56)
-        vd.addWidget(self.lbl_destaque)
-        self.chips_classes = QHBoxLayout()
-        self.chips_classes.setSpacing(6)
-        vd.addLayout(self.chips_classes)
         numeros.addWidget(destaque, 3)
         grade = QGridLayout()
         grade.setSpacing(12)
         self.minis = {}
         for i, (chave, nome) in enumerate([
             ("encaixe", "fotos encaixadas no quadrante"),
-            ("repetidos", "repetidos nas bordas, removidos"),
+            ("repetidos", "repetições removidas"),
             ("videos", "nematoides nos vídeos"),
             ("erros", "arquivos com erro"),
         ]):
             m = cartao("mini")
+            m.setMinimumHeight(78)
             vm = QVBoxLayout(m)
             vm.setContentsMargins(16, 12, 16, 12)
             vm.setSpacing(0)
@@ -933,7 +946,7 @@ class JanelaLaboratorio(QMainWindow):
         hc = QHBoxLayout()
         hc.setSpacing(10)
         vcf.addLayout(hc)
-        lbl = rotulo("Contagem conferida", "campo")
+        lbl = rotulo("Nematoides conferidos", "campo")
         hc.addWidget(lbl)
         self.spin_conf = QSpinBox()
         self.spin_conf.setRange(0, 1_000_000)
@@ -1260,10 +1273,10 @@ class JanelaLaboratorio(QMainWindow):
     def _item_enviado(self, e):
         self.itens_envio.append(e)
         imagem = self.envio.destino / e["imagem"] if e.get("imagem") else None
-        total = e.get("contagem_detectada")
+        nem, ovos = separar_contagem(e.get("contagem_por_classe"))
         self.lbl_direita.setText(e["arquivo"])
         self.lbl_direita_det.setText(
-            f"{'?' if total is None else total} detecç{'ão' if total == 1 else 'ões'}" if e["status"] == "ok"
+            f"{nem} nematoide{'' if nem == 1 else 's'} · {ovos} ovo{'' if ovos == 1 else 's'}" if e["status"] == "ok"
             else SITUACAO.get(e["status"], e["status"])
         )
         self.vis_envio.mostrar(imagem, e.get("mensagem") or "Sem imagem marcada.")
@@ -1276,7 +1289,8 @@ class JanelaLaboratorio(QMainWindow):
         duracao = self._mmss(time.monotonic() - self._inicio_envio)
         q = rel.get("quadrante") or {}
         if not rel.get("aviso"):
-            resumo = (f"{q['contagem_detectada']} nematoides no quadrante" if q
+            nem, ovos = separar_contagem(q.get("contagem_por_classe"))
+            resumo = (f"{nem} nematoides e {ovos} ovos no quadrante" if q
                       else f"{sum(1 for e in rel['itens'] if e['status'] == 'ok')} arquivo(s) analisado(s)")
             self.lbl_sucesso.setText(f"Análise concluída em {duracao}: {resumo}.")
             self.lbl_sucesso.setVisible(True)
@@ -1370,28 +1384,23 @@ class JanelaLaboratorio(QMainWindow):
         self.lbl_rel_obs.setText(f"Observações: {r['observacoes']}" if r.get("observacoes") else "")
         self.lbl_rel_obs.setVisible(bool(r.get("observacoes")))
 
-        soma_videos = sum(e.get("contagem_detectada") or 0 for e in videos if e["status"] == "ok")
+        nv = [separar_contagem(e.get("contagem_por_classe")) for e in videos if e["status"] == "ok"]
+        nem_videos, ovos_videos = sum(a for a, _ in nv), sum(b for _, b in nv)
         if q:
-            self.lbl_destaque_rotulo.setText("NEMATOIDES NO QUADRANTE")
-            self.lbl_destaque.setText(str(q.get("contagem_detectada", 0)))
-            por_classe = q.get("contagem_por_classe", {})
+            nem, ovos = separar_contagem(q.get("contagem_por_classe"))
+            self.lbl_destaque_rotulo.setText("no quadrante, sem repetições entre fotos vizinhas")
         elif videos:
-            self.lbl_destaque_rotulo.setText("NEMATOIDES NOS VÍDEOS")
-            self.lbl_destaque.setText(str(soma_videos))
-            por_classe = {}
+            nem, ovos = nem_videos, ovos_videos
+            self.lbl_destaque_rotulo.setText("nos vídeos, cada indivíduo rastreado conta uma vez")
         else:
-            self.lbl_destaque_rotulo.setText("NEMATOIDES NO QUADRANTE")
-            self.lbl_destaque.setText("-")
-            por_classe = {}
-        limpar_layout(self.chips_classes)
-        for classe, n in sorted(por_classe.items(), key=lambda kv: -kv[1]):
-            if n:
-                self.chips_classes.addWidget(rotulo(f"{classe}  {n}", "chipClasse"))
-        self.chips_classes.addStretch()
+            nem = ovos = "-"
+            self.lbl_destaque_rotulo.setText("sem quadrante montado")
+        self.lbl_destaque.setText(str(nem))
+        self.lbl_destaque_ovos.setText(str(ovos))
 
         self.minis["encaixe"].setText(f"{q['fotos_encaixadas']}/{q['fotos_total']}" if q else "-")
         self.minis["repetidos"].setText(str(q.get("repetidas_removidas", "-")) if q else "-")
-        self.minis["videos"].setText(str(soma_videos) if videos else "-")
+        self.minis["videos"].setText(str(nem_videos) if videos else "-")
         self.minis["erros"].setText(str(len(erros)))
         self.minis["erros"].setStyleSheet(f"color: {C['erro']};" if erros else "")
 
@@ -1408,7 +1417,7 @@ class JanelaLaboratorio(QMainWindow):
         self.btn_reenviar.setVisible(interrompido)
 
         conf = r.get("conferencia")
-        ia = q.get("contagem_detectada") if q else (soma_videos if videos else None)
+        ia = separar_contagem(q.get("contagem_por_classe"))[0] if q else (nem_videos if videos else None)
         if conf:
             em = datetime.fromisoformat(conf["em"]).strftime("%d/%m às %H:%M")
             dif = f", diferença {conf['contagem'] - ia:+d} em relação à IA" if ia is not None else ""
@@ -1430,8 +1439,9 @@ class JanelaLaboratorio(QMainWindow):
             caminho = r["_pasta"] / e["imagem"] if e.get("imagem") else None
             pix = QPixmap(str(caminho)).scaled(224, 160, Qt.KeepAspectRatio, Qt.SmoothTransformation) \
                 if caminho and caminho.exists() else icone("imagem", C["borda_forte"], 40).pixmap(40, 40)
-            total = e.get("contagem_detectada")
-            legenda = f"{e['arquivo'][:14]}{'…' if len(e['arquivo']) > 14 else ''} · {'-' if total is None else total}"
+            n, o = separar_contagem(e.get("contagem_por_classe"))
+            contagem = f"{n} nem. · {o} ovos" if e["status"] == "ok" else "-"
+            legenda = f"{e['arquivo'][:14]}{'…' if len(e['arquivo']) > 14 else ''} · {contagem}"
             item = QListWidgetItem(QIcon(pix), legenda)
             item.setToolTip(e["arquivo"])
             self.tira.addItem(item)
@@ -1611,6 +1621,9 @@ def main():
     app.setStyleSheet(ESTILO)
     janela = JanelaLaboratorio()
     janela.show()
+    if os.getenv("CONTADOR_SAIR_APOS_ABRIR"):
+        # Usado no build: confere que o executável abre a janela e fecha sem erro.
+        QTimer.singleShot(3000, janela.close)
     sys.exit(app.exec())
 
 

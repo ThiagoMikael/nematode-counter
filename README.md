@@ -55,6 +55,10 @@ Libere a porta 8000 no firewall só para os computadores do laboratório.
 
 ## 3. Computador do laboratório
 
+Jeito mais fácil, sem instalar Python: use o executável. Baixe o `ContadorNematoides-windows` na aba Actions do GitHub (último build verde de "Executável do laboratório") ou gere num PC Windows com `Gerar_Executavel.bat`. Descompacte em qualquer pasta e abra `ContadorNematoides.exe`. Os relatórios ficam na pasta `dados` ao lado do .exe (ou em Documentos\Contador de Nematoides, se a pasta for protegida).
+
+Com Python instalado (opção 1 do `Instalar.bat`):
+
 1. Dê dois cliques em `Iniciar.bat`.
 2. Na primeira vez, clique em "Configurar servidor" (embaixo, na barra lateral) e preencha o endereço do servidor (ex: `http://192.168.1.50:8000`) e a mesma chave do `.env` do servidor. A bolinha fica verde quando o servidor e a IA estão prontos.
 3. Em "Nova análise", arraste a pasta das fotos para a área tracejada (ou clique nela para escolher). As miniaturas aparecem à direita para conferir se é a pasta certa.

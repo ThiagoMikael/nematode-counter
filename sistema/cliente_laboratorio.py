@@ -8,6 +8,7 @@ import json
 import logging
 import os
 import shutil
+import sys
 import time
 from urllib.parse import quote
 
@@ -26,7 +27,29 @@ SERVIDOR_FEKSA_URL = os.getenv(
 )
 API_KEY = os.getenv("FEKSA_API_KEY", None)
 
-BASE_DIR = Path(__file__).resolve().parent
+def _pasta_base():
+    """Pasta dos dados do laboratório (fila, enviadas, relatórios).
+
+    Rodando pelo Python: a própria pasta sistema/. No executável: a pasta "dados" ao lado
+    do .exe; se ela não puder ser criada (pasta só de leitura, comum nos PCs da faculdade),
+    usa Documentos/Contador de Nematoides.
+    """
+    if not getattr(sys, "frozen", False):
+        return Path(__file__).resolve().parent
+    for pasta in (Path(sys.executable).resolve().parent / "dados",
+                  Path.home() / "Documents" / "Contador de Nematoides"):
+        try:
+            pasta.mkdir(parents=True, exist_ok=True)
+            teste = pasta / ".teste_escrita"
+            teste.write_text("ok")
+            teste.unlink()
+            return pasta
+        except OSError:
+            continue
+    return Path.home()
+
+
+BASE_DIR = _pasta_base()
 PASTA_ENTRADA = BASE_DIR / "midias_para_enviar"
 PASTA_ENVIADAS = BASE_DIR / "midias_enviadas"
 PASTA_ERROS = BASE_DIR / "midias_com_erro"
